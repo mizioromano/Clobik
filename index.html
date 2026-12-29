@@ -15,6 +15,7 @@ h1{font-size:clamp(34px,5vw,52px);line-height:1.05;font-weight:800;margin:0;text
 p{margin:0;color:#cfe0ff}
 button{font:700 20px/1.2 Rubik,system-ui,sans-serif;min-height:64px;padding:16px 28px;border:0;border-radius:14px;background:#ff4fd8;color:#14021a;cursor:pointer}
 button:disabled{opacity:.45;cursor:default}button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#more{font-size:15px;color:#cfe0ff;overflow-wrap:anywhere}summary{cursor:pointer;min-height:36px}
 #force{background:#00296b;color:#fff;font-size:17px;min-height:52px}
 #note{min-height:1.45em;color:#fff}
 @media(max-width:700px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(240px,1fr) auto}#hero{height:100%;min-height:240px}[hidden]{display:none!important}
@@ -26,10 +27,15 @@ main{padding:8px 20px 28px;margin:auto}}
 <main>
   <h1>Risolvi il cubo di Rubik in AR</h1>
   <p>Guarda il cubo e giralo per mostrare le sei facce. Poi segui le frecce: ogni mossa viene riconosciuta e appare subito la successiva.</p>
-  <button id="go" disabled>Attiva la telecamera</button>
+  <button id="go">Attiva la telecamera</button>
   <p id="note" role="status"></p>
+  <details id="more" hidden><summary>Dettagli tecnici</summary><div id="log"></div></details>
   <button id="force" hidden>Entra comunque</button>
-  <p><small>Versione 3</small></p>
+  <p><small>Versione 4</small></p>
 </main>
-<script src="core.js?v=3"></script><script src="render.js?v=3"></script><script src="scene.js?v=3"></script><script src="guide.js?v=3"></script><script src="xr.js?v=3"></script>
+<script>
+// se il resto dell'app non si carica, il pulsante lo dice invece di restare muto
+document.getElementById('go').onclick = () => { document.getElementById('note').textContent = 'L\u2019app non si è caricata del tutto. Controlla la connessione e ricarica la pagina.'; };
+</script>
+<script src="core.js?v=4"></script><script src="render.js?v=4"></script><script src="scene.js?v=4"></script><script src="guide.js?v=4"></script><script src="xr.js?v=4"></script>
 </body></html>
