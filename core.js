@@ -11,7 +11,7 @@ const FR = {
   L: { n: [-1, 0, 0], u: [0, 0, 1], v: [0, -1, 0] },
   B: { n: [0, 0, -1], u: [-1, 0, 0], v: [0, -1, 0] },
 };
-const REF = { U: [235, 235, 235], R: [190, 20, 35], F: [0, 155, 75], D: [250, 215, 0], L: [255, 95, 10], B: [0, 75, 180] };
+const REF = { U: [205, 190, 175], R: [180, 6, 12], F: [60, 150, 52], D: [235, 212, 10], L: [230, 78, 5], B: [38, 100, 165] }; // misurati anche sulle telecamere del Quest 3
 const add = (a, b, s = 1) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
 const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -96,21 +96,26 @@ function assemble(faces, rolls) {
   return s.join('');
 }
 // near: vincoli {f, side, g}: guardando f come è stata letta, sul lato side (0 destra, 1 sotto, 2 sinistra, 3 sopra) c'è la faccia g.
+// Più stati diversi possono essere validi (cubo quasi in ordine, facce simmetriche): sure è vero solo se le vicinanze viste ne lasciano uno.
+const EDGE_AT = EDGES.map(g => g.map(i => { const f = CELLS[i].f; return { q: FACES.indexOf(f), f, at: [0, 1, 2, 3].map(k => VIEW[f][k].indexOf(i)) }; }));
 function resolveRolls(faces, near = []) {
-  let best = null, count = 0;
+  // prima gli spigoli, che dipendono da due facce sole: scartano quasi tutte le 4096 combinazioni
+  const okE = EDGE_AT.map(([a, b]) => { const t = []; for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) t.push(!!EN[faces[a.f][a.at[i]] + faces[b.f][b.at[j]]]); return t; });
+  const found = new Map(), rolls = [0, 0, 0, 0, 0, 0];
   for (let c = 0; c < 4096; c++) {
-    const rolls = [0, 1, 2, 3, 4, 5].map(i => c >> (2 * i) & 3), s = assemble(faces, rolls);
-    if (check(s)) continue;
-    count++;
-    const bad = near.filter(({ f, side, g }) => { const a = AXES[f][rolls[FACES.indexOf(f)]][side % 2]; return dot(a, FR[g].n) * (side < 2 ? 1 : -1) < 0.5; }).length;
-    const cost = bad * 10 + rolls.filter(Boolean).length;
-    if (!best || cost < best.cost) best = { state: s, rolls, cost };
+    for (let i = 0; i < 6; i++) rolls[i] = c >> (2 * i) & 3;
+    if (!EDGE_AT.every(([a, b], e) => okE[e][rolls[a.q] * 4 + rolls[b.q]])) continue;
+    const s = assemble(faces, rolls); if (check(s)) continue;
+    const bad = near.reduce((n, { f, side, g, w = 1 }) => { const a = AXES[f][rolls[FACES.indexOf(f)]][side % 2]; return n + (dot(a, FR[g].n) * (side < 2 ? 1 : -1) < 0.5 ? w : 0); }, 0);
+    if (!found.has(s) || found.get(s).bad > bad) found.set(s, { state: s, rolls: [...rolls], bad });
   }
-  return best && { ...best, count };
+  const v = [...found.values()].sort((a, b) => a.bad - b.bad); return v.length ? { ...v[0], count: v.length, sure: v.length === 1 ? v[0].bad < 3 : v[1].bad - v[0].bad >= 3 && v[0].bad < v[1].bad * 0.35 } : null;
 }
 
 // ---- colori ----
+// Colore senza esposizione: le telecamere del visore cambiano luminosità di continuo (lo stesso giallo passa da 120 a 235), i rapporti fra rosso, verde e blu no.
 function lab([r, g, b]) {
+  const top = 200 / Math.max(r, g, b, 24); r *= top; g *= top; b *= top;
   const l = x => { x /= 255; return x > 0.04045 ? ((x + 0.055) / 1.055) ** 2.4 : x / 12.92; };
   const R = l(r), G = l(g), B = l(b), f = t => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
   const x = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = f(0.2126 * R + 0.7152 * G + 0.0722 * B), z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
@@ -119,6 +124,8 @@ function lab([r, g, b]) {
 const dist = (a, b) => Math.hypot((a[0] - b[0]) * 0.45, a[1] - b[1], a[2] - b[2]);
 const REFLAB = Object.fromEntries([...FACES].map(f => [f, lab(REF[f])]));
 const nearest = (l, means) => { let m = 'U', d = 1e9; for (const f of FACES) { const e = dist(l, means[f]); if (e < d) { d = e; m = f; } } return m; };
+// Pelle e riflessi cadono fra bianco, arancione e rosso ma lontani da tutti e tre; blu e verde invece cambiano molto da cubo a cubo.
+const FAR = { U: 18, L: 21, R: 26, D: 30, F: 36, B: 36 }, unclear = (l, means) => { const f = nearest(l, means); return dist(l, means[f]) > FAR[f]; };
 const permute = a => a.length < 2 ? [a] : a.flatMap((x, i) => permute([...a.slice(0, i), ...a.slice(i + 1)]).map(p => [x, ...p]));
 const PERMS6 = permute([0, 1, 2, 3, 4, 5]);
 
@@ -129,21 +136,27 @@ function classify(samples, pairs = []) {
   for (const p of PERMS6) { let d = 0; for (let i = 0; i < 6; i++) d += dist(L[i][4], REFLAB[FACES[p[i]]]); if (d < bd) { bd = d; bp = p; } }
   let means = {}; bp.forEach((q, i) => { means[FACES[q]] = L[i][4]; });
   const items = []; L.forEach((s, i) => s.forEach((l, j) => { if (!l) blank.push([i, j]); else if (j !== 4) items.push({ i, j, l }); }));
-  for (let it = 0; it < 4; it++) {
+  const light = samples.map(() => [0, 0, 0]); // luce propria di ogni faccia rispetto ai colori medi
+  for (let it = 0; it < 5; it++) {
     const pairs = [], cap = {}; for (const f of FACES) cap[f] = 8;
-    items.forEach(x => { x.c = null; x.d = {}; for (const f of FACES) pairs.push([x.d[f] = dist(x.l, means[f]), x, f]); });
+    items.forEach(x => { x.c = null; x.d = {}; for (const f of FACES) pairs.push([x.d[f] = dist(add(x.l, light[x.i], -1), means[f]), x, f]); });
     pairs.sort((a, b) => a[0] - b[0]);
     for (const [, x, f] of pairs) if (!x.c && cap[f]) { x.c = f; cap[f]--; }
     for (let ch = true, g = 0; ch && g < 50; g++) { ch = false;
       for (const a of items) for (const b of items) if (a.c !== b.c && a.d[b.c] + b.d[a.c] < a.d[a.c] + b.d[b.c] - 1e-6) { [a.c, b.c] = [b.c, a.c]; ch = true; } }
     const sum = {}; bp.forEach((q, i) => { sum[FACES[q]] = [...L[i][4], 1]; });
-    items.forEach(x => { const s = sum[x.c]; s[0] += x.l[0]; s[1] += x.l[1]; s[2] += x.l[2]; s[3]++; });
+    items.forEach(x => { const s = sum[x.c]; const l = add(x.l, light[x.i], -1); s[0] += l[0]; s[1] += l[1]; s[2] += l[2]; s[3]++; });
+    samples.forEach((_, i) => { const mine = items.filter(x => x.i === i && x.d[x.c] < 30); if (mine.length > 3) light[i] = [0, 1, 2].map(j => { const v = mine.map(x => x.l[j] - means[x.c][j]).sort((a, b) => a - b)[mine.length >> 1] * 0.8, m = 8; return Math.max(-m, Math.min(m, v)); }); });
     means = {}; for (const f of FACES) means[f] = sum[f].slice(0, 3).map(v => v / sum[f][3]);
   }
+  // caselle che non somigliano al colore assegnato (un dito, un riflesso): vanno rilette, non indovinate
+  const odd = items.filter(x => x.d[x.c] > 24 || x.d[x.c] - Math.min(...Object.values(x.d)) > 9).map(x => [x.i, x.j]);
   const faces = {}, rgb = {};
   bp.forEach((q, i) => { faces[FACES[q]] = samples[i].map((_, j) => j === 4 ? FACES[q] : null); rgb[FACES[q]] = samples[i]; });
   items.forEach(x => { x.face = FACES[bp[x.i]]; faces[x.face][x.j] = x.c; });
-  const near = pairs.map(([i, side, j]) => ({ f: FACES[bp[i]], side, g: FACES[bp[j]] }));
+  // vicinanze viste più volte: il peso è quante volte, al massimo 6
+  const votes = new Map(), near = []; for (const [i, side, j] of pairs) { const k = i * 10 + j; if (!votes.has(k)) votes.set(k, [0, 0, 0, 0]); votes.get(k)[side]++; }
+  for (const [k, v] of votes) { const w = Math.max(...v), side = v.indexOf(w), all = v[0] + v[1] + v[2] + v[3]; if (w >= 3 && w > all * 0.7) near.push({ f: FACES[bp[k / 10 | 0]], side, g: FACES[bp[k % 10]], w: Math.min(6, w) }); }
   if (blank.length) { // le caselle coperte prendono i colori che avanzano, nell'unico ordine che dà un cubo valido
     const left = []; for (const f of FACES) for (let n = items.filter(x => x.c === f).length; n < 8; n++) left.push(f);
     const found = new Map(), tried = new Set();
@@ -152,8 +165,8 @@ function classify(samples, pairs = []) {
       blank.forEach(([i, j], q) => { faces[FACES[bp[i]]][j] = p[q]; });
       const v = resolveRolls(faces, near); if (v) found.set(v.state, v);
     }
-    const v = [...found.values()].sort((a, b) => a.cost - b.cost), sure = v.length === 1 || (v.length > 1 && v[1].cost - v[0].cost >= 10);
-    return { faces, rgb, means, solved: sure ? v[0] : null, unsure: v.length > 1 && !sure, fixed: false };
+    const v = [...found.values()].sort((a, b) => a.bad - b.bad), sure = v.length && v[0].sure && (v.length === 1 || v[1].bad - v[0].bad >= 3);
+    return { faces, rgb, means, solved: sure ? v[0] : null, unsure: v.length > 0 && !sure, guess: v[0], fixed: false, odd };
   }
   let solved = resolveRolls(faces, near), fixed = false;
   if (!solved) { // prova a scambiare le coppie più incerte (tipico: rosso e arancione)
@@ -161,13 +174,14 @@ function classify(samples, pairs = []) {
     items.forEach((a, i) => items.forEach((b, j) => { if (i < j && a.c !== b.c) sw.push([a.d[b.c] + b.d[a.c] - a.d[a.c] - b.d[b.c], a, b]); }));
     sw.sort((a, b) => a[0] - b[0]);
     for (const [cost, a, b] of sw.slice(0, 24)) {
-      if (cost > 30) break;
+      if (cost > 12) break;
       faces[a.face][a.j] = b.c; faces[b.face][b.j] = a.c;
       if ((solved = resolveRolls(faces, near))) { fixed = true; break; }
       faces[a.face][a.j] = a.c; faces[b.face][b.j] = b.c;
     }
   }
-  return { faces, rgb, means, solved, fixed };
+  if (solved && !solved.sure) return { faces, rgb, means, solved: null, unsure: true, fixed, odd, guess: solved };
+  return { faces, rgb, means, solved, fixed, odd };
 }
 
 // ---- riconoscimento della griglia 3x3 ----
@@ -422,5 +436,5 @@ function match(state, labels, ok, face, hintK) {
 }
 const visibleFrom = (a, b, f) => { const l = VIEW[f][0].map(i => b[i]); return match(a, l, l.map(() => true), f).miss > 1; };
 
-root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, dist, pose, cubePose, solveCube, lab, nearest, REFLAB, match, visibleFrom, add, mul, dot, cross, norm, rotAbout };
+root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, add, mul, dot, cross, norm, rotAbout };
 })(typeof self !== 'undefined' ? self : globalThis);

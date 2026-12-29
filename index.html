@@ -28,6 +28,7 @@ main{padding:8px 20px 28px;margin:auto}}
 <canvas id="hero" role="img" aria-label="Cubo di Rubik con frecce rosa che indicano la mossa"></canvas>
 <video id="cam" muted playsinline autoplay hidden aria-label="Immagine della telecamera"></video>
 <main>
+  <section id="photos" hidden><h2>Foto</h2><p>Le ultime sei restano in questo browser e non vengono inviate a nessuno. Si vede anche la tua stanza.</p><div id="shots"></div></section>
   <h1>Risolvi il cubo di Rubik in AR</h1>
   <p>Guarda il cubo e giralo per mostrare le sei facce. Poi copia le mosse del cubo virtuale: ognuna viene riconosciuta e appare subito la successiva.</p>
   <button id="go">Attiva la telecamera</button>
@@ -39,12 +40,11 @@ main{padding:8px 20px 28px;margin:auto}}
   </ol>
   <details id="more" hidden><summary>Dettagli tecnici</summary><div id="log"></div></details>
   <button id="force" hidden>Entra comunque</button>
-  <section id="photos" hidden><h2>Foto</h2><p>Restano su questa pagina finché non la ricarichi e non vengono inviate a nessuno. Si vede anche la tua stanza.</p><div id="shots"></div></section>
-  <p><small id="ver">Versione 10</small></p>
+  <p><small id="ver">Versione 11</small></p>
 </main>
 <script>
 // se il resto dell'app non si carica, il pulsante lo dice invece di restare muto
 document.getElementById('go').onclick = () => { document.getElementById('note').textContent = 'L\u2019app non si è caricata del tutto. Controlla la connessione e ricarica la pagina.'; };
 </script>
-<script src="core.js?v=10"></script><script src="render.js?v=10"></script><script src="scene.js?v=10"></script><script src="guide.js?v=10"></script><script src="xr.js?v=10"></script>
+<script src="core.js?v=11"></script><script src="render.js?v=11"></script><script src="scene.js?v=11"></script><script src="guide.js?v=11"></script><script src="xr.js?v=11"></script>
 </body></html>
