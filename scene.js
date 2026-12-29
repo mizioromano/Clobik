@@ -104,6 +104,13 @@ class Eye {
     const g = this.gl.g, s = g.clientWaitSync(j.sync, 0, 0); if (s === g.TIMEOUT_EXPIRED) return null;
     const px = new Uint8Array(j.n); g.bindBuffer(g.PIXEL_PACK_BUFFER, j.b); g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, px); g.bindBuffer(g.PIXEL_PACK_BUFFER, null); g.deleteSync(j.sync); this.free.push(j.b); return px;
   }
+  // copia del fotogramma attuale in un ImageData (ferma il disegno un istante: solo per le foto)
+  photo(w, h) {
+    const g = this.gl.g, t = g.createTexture(), f = g.createFramebuffer(), s = this.steps[0], px = new Uint8ClampedArray(w * h * 4); g.disable(g.DEPTH_TEST); g.disable(g.BLEND); g.bindVertexArray(this.gl.empty);
+    g.bindTexture(g.TEXTURE_2D, t); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, w, h, 0, g.RGBA, g.UNSIGNED_BYTE, null); g.bindFramebuffer(g.FRAMEBUFFER, f); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0);
+    g.viewport(0, 0, w, h); g.bindTexture(g.TEXTURE_2D, this.cam); g.useProgram(s.p); g.uniform4f(s.r, 0, 0, 1, 1); g.uniform2f(s.d, 0.25 / w, 0.25 / h); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, px);
+    g.deleteFramebuffer(f); g.deleteTexture(t); for (let i = 3; i < px.length; i += 4) px[i] = 255; return new ImageData(px, w, h);
+  }
   draw(mvp, w, h) { const g = this.gl.g; g.useProgram(this.show); g.uniformMatrix4fv(this.sm, false, mvp); g.uniform2f(this.ss, w, h); g.bindVertexArray(this.gl.empty); g.bindTexture(g.TEXTURE_2D, this.cam); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); }
 }
 root.Scena = { M, Mesh, GL, Eye, box, arrows, outline, cube, PINK, WHITE };
