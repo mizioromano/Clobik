@@ -12,7 +12,7 @@ let over = false, align = false; try { over = localStorage.getItem('clobik-sopra
 const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=11'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=12'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -118,7 +118,7 @@ async function revive() {
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, age: CAL0.lag, via: '' }, tally = { t: 0, cam: 0, det: 0 };
 let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, shotAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let light = 99, liveAt = 0, faceAt = 0, seenFaces = [];
-const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=11'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=12'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
 function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null, shot = now - cal.lag;
@@ -127,7 +127,7 @@ function push(now) {
   if (src) { try { eye.load(src, W, H); frameNo++; frameAt = liveAt = now; shotAt = shot; tally.cam++; } finally { fresh?.close(); fresh = null; } }
   else if (camId && now - Math.max(liveAt, startAt) > 2500) revive();
   // 2. pixel pronti -> worker
-  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
+  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id, W, H, f: cal.f }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
   // 3. worker libero -> chiede la zona del cubo nell'ultimo fotogramma
   const d = dets.find(d => !d.job); if (!d || grabbed === frameNo || !['scan', 'guide', 'done'].includes(guide.mode)) return;
   let r = roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
@@ -283,7 +283,10 @@ function words() {
   if (guide.mode === 'done') return ['Cubo risolto!', guide.plan.length ? `Fatto in ${guide.plan.length} mosse.` : 'Era già in ordine: mescolalo e tocca Nuovo cubo.'];
   if (guide.doubt) return ['Un attimo, mi riallineo', 'Non girare gli strati: fammi vedere bene il cubo da un altro lato.'];
   const m = guide.move, t = C.turns(m);
-  return [`Faccia ${NAME[m[0]]}: ${t === 2 ? 'mezzo giro' : t === 3 ? 'antiorario' : 'orario'}`, guide.note || (frameNow.ok && guide.canSee === false ? `Quando l’hai girata, fammi vedere la faccia ${NAME[m[0]]}.` : `Mossa ${guide.idx + 1} di ${guide.plan.length}`)];
+  const what = `Faccia ${NAME[m[0]]}: ${t === 2 ? 'mezzo giro' : t === 3 ? 'antiorario' : 'orario'}`;
+  // da questa parte la mossa non si vedrebbe: prima di farla serve la faccia giusta verso le telecamere
+  if (frameNow.ok && guide.canSee === false) return [`Mostrami la faccia ${NAME[m[0]]}`, `Da qui non vedrei la mossa. Poi: ${what.toLowerCase()}.`];
+  return [what, guide.note || `Mossa ${guide.idx + 1} di ${guide.plan.length}`];
 }
 let lastKey = '';
 function paint(gl) {
@@ -335,7 +338,7 @@ function hands(frame, now) {
     if (jp) { const q = M.pt(inv, col(jp.transform.matrix, 3)); if (Math.abs(q[2]) < 0.018) { const id = hit(q[0], q[1]); if (id) tip = id; } }
     const ray = frame.getPose(s.targetRaySpace, space); let id = null;
     if (ray) { const o = M.pt(inv, col(ray.transform.matrix, 3)), e = M.pt(inv, add(col(ray.transform.matrix, 3), col(ray.transform.matrix, 2), -1)), dz = e[2] - o[2]; if (dz < -1e-3 && o[2] > 0) { const t = -o[2] / dz; id = hit(o[0] + (e[0] - o[0]) * t, o[1] + (e[1] - o[1]) * t); } }
-    inputs.set(s, id); if (id) ray1 = id;
+    inputs.set(s, id); if (id) { ray1 = id; s0 = { s, id, t: performance.now() }; }
     if (align && drag?.s === s) { // la mano sposta il cubo virtuale: destra/sinistra, su/giù, vicino/lontano
       const g = frame.getPose(s.gripSpace || s.targetRaySpace, space);
       if (g) { const p = M.pt(M.inv(head), col(g.transform.matrix, 3)); if (drag.p && cube) { const z = Math.max(0.2, Math.hypot(...add(cube.p, col(head, 3), -1))); cal.yaw -= (p[0] - drag.p[0]) / z; cal.pitch -= (p[1] - drag.p[1]) / z; cal.f *= 1 - (p[2] - drag.p[2]) / z; for (const k of TUNED) cal[k] = Math.max(CAL0[k] - 0.3, Math.min(CAL0[k] + 0.3, cal[k])); } drag.p = p; }
@@ -344,7 +347,8 @@ function hands(frame, now) {
   hover = tip || ray1;
   if (tip) { if (touch?.id !== tip) touch = { id: tip, t: now, done: false }; else if (!touch.done && now - touch.t > 90) { touch.done = true; press(tip); } } else if (touch && now - touch.t > 250) touch = null;
 }
-const onSelect = e => { const s = e.inputSource, id = inputs.get(s); if (id) { if (!touch) press(id); } else if (id !== '' && !s.hand && !align && guide.mode === 'guide') press('next'); };
+let s0 = null; // ultimo pulsante puntato: il pannello può spostarsi proprio mentre si preme
+const onSelect = e => { const s = e.inputSource, id = inputs.get(s) || (!align && s0?.s === s && performance.now() - s0.t < 300 ? s0.id : ''); if (id && !touch) press(id); };
 
 // ---- ciclo AR ----
 let lost = false, startAt = 0, session = null, space = null, gl = null, layer = null;

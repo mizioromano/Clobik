@@ -9,7 +9,7 @@ const gap = (a, b, ok) => { let s = 0, n = 0; for (let i = 0; i < 9; i++) if (a[
 
 class Guide {
   constructor(solve, onChange) { this.solve = solve; this.onChange = onChange; this.reset(); }
-  reset() { this.mode = 'scan'; this.shots = []; this.cand = []; this.pairs = []; this.state = ''; this.plan = []; this.idx = 0; this.means = null; this.note = ''; this.unsure = false; this.odds = this.unsureAt = 0; this.err = Array(54).fill(0); this.settle(); this.mute = 0; this.run = (this.run || 0) + 1; }
+  reset() { this.mode = 'scan'; this.shots = []; this.cand = []; this.pairs = []; this.state = ''; this.plan = []; this.idx = 0; this.means = null; this.note = ''; this.hold = null; this.canSee = undefined; this.unsure = false; this.odds = this.unsureAt = 0; this.err = Array(54).fill(0); this.settle(); this.mute = 0; this.run = (this.run || 0) + 1; }
   get move() { return this.mode === 'guide' ? this.plan[this.idx] : null; }
 
   // faces: [{rgb, ok, n, quad, pts}] -> stesse facce con f, k quando identificate
@@ -85,7 +85,7 @@ class Guide {
   }
   // applica una mossa allo stato e agli errori accumulati per casella
   turn(m) { const id = C.apply(String.fromCharCode(...Array(54).keys()), m); this.err = [...id].map(c => this.err[c.charCodeAt(0)]); }
-  settle() { this.agree = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lastTry = 0; this.mute = performance.now() + 150; }
+  settle() { this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lastTry = 0; this.mute = performance.now() + 150; }
   next(auto) {
     if (this.mode !== 'guide') return;
     this.turn(this.plan[this.idx]); this.state = C.apply(this.state, this.plan[this.idx++]); this.note = '';
@@ -100,22 +100,24 @@ class Guide {
   // ---- inseguimento ----
   // Per ogni faccia vista: quanto ogni casella è incompatibile con ognuno dei sei colori (0 = uguale, 1 = sicuramente diverso), tolta la luce della faccia.
   observe(faces) {
-    const seen = faces.filter(d => d.n >= 6).map(d => {
+    const read = d => {
       const L = d.rgb.map(C.lab), sh = [0, 0, 0];
       for (let it = 0; it < 2; it++) { // luce diversa da faccia a faccia: scarto mediano dai colori medi
         const e = [[], [], []]; L.forEach((l, i) => { if (!d.ok[i]) return; const p = l.map((v, j) => v - sh[j]), m = this.means[C.nearest(p, this.means)]; l.forEach((v, j) => e[j].push(v - m[j])); });
         e.forEach((a, j) => { const v = a.sort((x, y) => x - y)[a.length >> 1] || 0, lim = 8; sh[j] = Math.max(-lim, Math.min(lim, v * 0.8)); });
       }
       const T = L.map(l => { const p = l.map((v, j) => v - sh[j]), D = {}; let m = 1e9; for (const f of C.FACES) m = Math.min(m, D[f] = C.dist(p, this.means[f])); for (const f of C.FACES) D[f] = Math.min(1, (D[f] - m) / 16); return D; });
-      return { d, T, ok: d.ok.map((v, i) => v && !C.unclear(L[i].map((x, j) => x - sh[j]), this.means)), L };
-    });
+      return { d, sh, T, ok: d.ok.map((v, i) => v && !C.unclear(L[i].map((x, j) => x - sh[j]), this.means)), L };
+    }, seen = faces.filter(d => d.n >= 6).map(read);
     if (!seen.length) return null;
     const mid = d => d.quad.reduce((s, q) => [s[0] + q[0] / 4, s[1] + q[1] / 4], [0, 0]), q = seen[0].d.quad, c0 = mid(seen[0].d), ux = q[1][0] - q[0][0], uy = q[1][1] - q[0][1], vx = q[3][0] - q[0][0], vy = q[3][1] - q[0][1], det = ux * vy - uy * vx;
     seen.slice(1).forEach(s => { // da che lato della prima faccia si trova
       const c = mid(s.d), x = c[0] - c0[0], y = c[1] - c0[1], U = (x * vy - y * vx) / det, V = (ux * y - uy * x) / det, a = Math.abs(U), b = Math.abs(V);
       s.side = Math.max(a, b) < 1.5 * Math.min(a, b) ? null : a > b ? (U > 0 ? 0 : 2) : (V > 0 ? 1 : 3);
     });
-    return { seen, cells: seen.reduce((n, s) => n + s.ok.filter(Boolean).length, 0) };
+    // lati di sbieco, letti dove la posa dice che stanno: un gruppo per ognuna delle due pose possibili
+    const wings = (seen[0].d.sides || []).map(l => l.map(w => ({ ...read(w), s: w.s })).filter(w => w.ok.filter(Boolean).length > 2)).filter(l => l.length);
+    return { seen, wings, cells: seen.reduce((n, s) => n + s.ok.filter(Boolean).length, 0) };
   }
   // costo minimo con cui lo stato spiega ciò che si vede; all: tutti i modi (faccia, rotazione) quasi equivalenti
   score(state, o, all) {
@@ -131,6 +133,25 @@ class Guide {
       if (c < cost) cost = c; if (all) alts.push({ c, f, k, rest });
     }
     return { cost, alts: alts.filter(x => x.c <= cost + 0.3) };
+  }
+  // Lati di sbieco: quante caselle danno ragione al dopo invece che al prima. Le caselle che non somigliano a nessuno dei due (mani) non contano;
+  // se sono troppe, la posa è quella sbagliata o il lato è coperto, e non si decide niente.
+  wing(sa, sb, o, aa, ab) {
+    let best = null;
+    const row = (st, alts, l) => { let m = null, mc = 1e9; for (const w of alts) { const t = []; let c = 0; for (const x of l) { const [g, h] = C.SIDE[w.f][w.k][x.s], v = C.VIEW[g][h]; for (let i = 0; i < 9; i++) if (x.ok[i]) { const e = x.T[i][st[v[i]]]; t.push(e); c += e; } } if (c < mc) { mc = c; m = t; } } return m; };
+    for (const l of o.wings) {
+      const a = row(sa, aa, l), b = row(sb, ab, l); if (!a || !b) continue; let fit = 0, gain = 0, pro = 0, con = 0;
+      a.forEach((x, i) => { const y = b[i]; if (Math.min(x, y) < 0.35) fit++; if (Math.min(x, y) < 0.5) { gain += x - y; if (x - y > 0.5) pro++; if (y - x > 0.5) con++; } });
+      if (fit >= 3 && fit >= a.length * 0.6 && (!best || fit / a.length > best.q)) best = { q: fit / a.length, gain, pro, con };
+    }
+    return best;
+  }
+  // almeno due caselle leggibili cambierebbero colore con la mossa (contando anche quelle coperte per un attimo sui lati letti)
+  shows(o, w, before, after) {
+    let n = 0; const add = (s, f, k) => { const v = C.VIEW[f][k]; for (let i = 0; i < 9; i++) if (s.ok[i] && before[v[i]] !== after[v[i]]) n++; };
+    if (w.f === this.move[0]) return true; add(o.seen[0], w.f, w.k); w.rest.forEach((r, j) => add(o.seen[j + 1], r.f, r.k));
+    let m = 0; for (const l of o.wings) { let c = 0, t = 0; const n0 = n; for (const x of l) { const [g, h] = C.SIDE[w.f][w.k][x.s], v = C.VIEW[g][h]; for (let i = 0; i < 9; i++) if (x.ok[i]) { t++; c += Math.min(x.T[i][before[v[i]]], x.T[i][after[v[i]]]); } if (t && c / t < 0.35) add(x, g, h); } m = Math.max(m, n); n = n0; }
+    return Math.max(n, m) >= 2;
   }
   // mosse che portano dallo stato creduto a quello visto davvero. Prima quelle previste, poi le più corte; null se non è chiaro.
   explain(obs, depth) {
@@ -162,24 +183,38 @@ class Guide {
   follow(faces, now) {
     const o = this.observe(faces); if (!o) return [];
     const a = this.score(this.state, o, true), after = this.move && C.apply(this.state, this.move), b = after ? this.score(after, o, true) : { cost: 99, alts: [] };
-    const pick = a.cost <= b.cost ? a : b, limit = 1.3 + 0.4 * (o.seen.length - 1), out = [];
+    const pick = a.cost <= b.cost ? a : b, limit = 1.5 + 0.4 * (o.seen.length - 1), out = [];
     if (pick.cost <= limit) { // posa: fra le letture equivalenti sceglie quella più vicina all'ultima vista
       const w = pick.alts.length > 1 && this.closest ? this.closest(o.seen[0].d, pick.alts) : pick.alts[0];
       out.push({ ...o.seen[0].d, f: w.f, k: w.k }); w.rest.forEach((r, j) => { if (!r.tie) out.push({ ...o.seen[j + 1].d, f: r.f, k: r.k }); });
       if (a.cost < 0.5 && o.cells >= 8 && pick === a) { const v = C.VIEW[w.f][w.k], s = o.seen[0]; for (let i = 0; i < 9; i++) if (s.ok[i]) { const m = this.means[this.state[v[i]]]; for (let j = 0; j < 3; j++) m[j] += (s.L[i][j] - m[j]) * 0.01; } } // segue la luce
     }
-    if (now < this.mute || o.cells < 7) return out;
-    this.canSee = b.cost - a.cost > 0.9;
+    if (now < this.mute || o.cells < 6) return out;
+    // prima o dopo la mossa? Conta la faccia di fronte, poi i lati di sbieco (solo se almeno una delle due ipotesi li spiega bene)
+    let gain = a.cost - b.cost; const near = after && Math.min(a.cost, b.cost) <= limit && Math.abs(gain) <= 0.6 + 1e-6 ? this.wing(this.state, after, o, a.alts, b.alts) : null;
+    if (near && (near.pro > 1 || near.con > 1 || Math.abs(near.gain) > 0.8)) gain += Math.max(-1.5, Math.min(near.pro > 1 && !near.con ? 1.2 : 0.8, near.gain));
+    // da qui la mossa si vedrebbe? Lo dice la geometria, sulle facce che ora si leggono
+    if (after) { const v = this.state === this.seenState ? this.vis : 0.5, see = this.shows(o, pick.alts[0], this.state, after) ? 1 : 0; this.seenState = this.state; this.vis = v + (see - v) * 0.12; if (this.vis > 0.55) this.canSee = true; else if (this.vis < 0.2) this.canSee = false; }
+    // La faccia che si gira è proprio quella di fronte: i suoi colori ruotano come se girasse tutto il cubo. Se la presa non è cambiata, è la mossa.
+    const w0 = pick.alts[0], q0 = o.seen[0].d.quad, ang = Math.atan2(q0[1][1] - q0[0][1], q0[1][0] - q0[0][0]), one = a.alts.length === 1 && a.cost <= limit;
+    if (after && Math.abs(gain) < 0.7 && this.hold && this.hold.n >= 6 && w0.f === this.move[0] && this.hold.f === w0.f && Math.abs(ang - this.hold.ang) < 0.45 && a.alts.every(x => x.k !== this.hold.k) && b.cost <= limit && b.alts.some(x => x.f === this.hold.f && x.k === this.hold.k)) {
+      if (++this.rolled >= 10) { this.next(true); return out; }
+      return out;
+    }
+    this.rolled = Math.max(0, this.rolled - 1);
+    if (one) { const h = this.hold; if (h && h.f === a.alts[0].f && h.k === a.alts[0].k) { h.n++; h.ang += (ang - h.ang) * 0.2; } else if (!h || h.f !== a.alts[0].f || ++h.off > 25) this.hold = { f: a.alts[0].f, k: a.alts[0].k, ang, n: 1, off: 0 }; }
+    // prove accumulate: con tutto lo strato in vista bastano tre fotogrammi, con una casella sola ne servono di più
+    if (b.cost <= limit && gain >= 0.7) { this.bad = []; this.good = 0; this.agree += Math.min(1.5, gain); if (this.agree >= 4) this.next(true); return out; }
+    this.agree = Math.max(0, this.agree - (gain < -0.7 ? 2 : 0.3));
     if (a.cost <= b.cost && a.alts.length === 1 && a.cost < 3) { // caselle che continuano a non tornare: la lettura iniziale era sbagliata
       const w = a.alts[0]; [w, ...w.rest].forEach((q, j) => { const s = o.seen[j], v = C.VIEW[q.f][q.k]; if (!q.tie) for (let i = 0; i < 9; i++) if (s.ok[i]) this.err[v[i]] += (s.T[i][this.state[v[i]]] - this.err[v[i]]) * 0.05; });
       if (this.err.filter(e => e > 0.65).length > 1) { this.reset(); this.note = 'Qualche colore non torna: mostrami di nuovo le facce.'; this.onChange('retry'); return []; }
     }
-    if (a.cost <= limit && a.cost <= b.cost) { this.good++; this.bad = []; if (this.good > 2) { this.badAt = 0; this.doubt = false; } this.agree = 0; return out; }
+    if (a.cost <= limit && a.cost <= b.cost) { this.good++; this.bad = []; if (this.good > 2) { this.badAt = 0; this.doubt = false; } return out; }
     this.good = 0;
-    if (b.cost <= limit && a.cost - b.cost >= 1.2) { this.bad = []; if (++this.agree >= 3) this.next(true); return out; }
     if (a.cost <= limit) return out;
     // ciò che si vede non corrisponde né a prima né a dopo la mossa
-    this.agree = 0; this.badAt ||= now; this.bad.push({ ...o, t: now }); this.bad = this.bad.filter(x => now - x.t < 1500); this.count = (this.count || 0) + 1;
+    this.badAt ||= now; this.bad.push({ ...o, t: now }); this.bad = this.bad.filter(x => now - x.t < 1500); this.count = (this.count || 0) + 1;
     const age = now - this.badAt; if (this.bad.length < 5) return out;
     if (now - this.lastTry > (age > 1200 ? 700 : 200)) {
       this.lastTry = now; const deep = age > 1200 ? 3 : 2, few = a => a.length > 6 ? a.filter((_, i) => i % Math.ceil(a.length / 6) === 0) : a;

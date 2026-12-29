@@ -434,7 +434,30 @@ function match(state, labels, ok, face, hintK) {
   }
   return best;
 }
+// ---- lati di sbieco ----
+// Assi (u, v, n) del lato s (0 destra, 1 sotto, 2 sinistra, 3 sopra) di una faccia con assi u, v, n.
+const sideAxes = (u, v, n, s) => s === 0 ? [mul(n, -1), v, u] : s === 1 ? [u, mul(n, -1), v] : s === 2 ? [n, v, mul(u, -1)] : [u, n, mul(v, -1)];
+// SIDE[f][k][s] = [g, h]: se vedo f ruotata di k, sul lato s c'è g ruotata di h
+const SIDE = Object.fromEntries([...FACES].map(f => [f, [0, 1, 2, 3].map(k => [0, 1, 2, 3].map(s => { const [u, v] = AXES[f][k], [a, b, n] = sideAxes(u, v, FR[f].n, s), g = [...FACES].find(x => dot(FR[x].n, n) > 0.5); return [g, AXES[g].findIndex(([x, y]) => dot(x, a) > 0.5 && dot(y, b) > 0.5)]; }))]));
+// Dalla posa della faccia trovata calcola dove stanno i lati visibili e ne legge i colori, anche se troppo di sbieco per trovarli da soli.
+// at(x, y) -> [r, g, b] o null fuori dalla zona. Restituisce per ognuna delle due pose possibili una lista di lati {s, rgb, ok}.
+function sides(quad, F, cx, cy, at) {
+  return (pose(quad, F, cx, cy) || []).map(P => {
+    const n = norm(cross(P.r2, P.r1)), out = []; // verso chi guarda
+    for (let s = 0; s < 4; s++) {
+      const [u, v, m] = sideAxes(P.r1, P.r2, n, s), c = add(add(P.t, m, 1.5), n, -1.5), tilt = -dot(norm(c), m); if (tilt < 0.17) continue;
+      const rgb = [], ok = [];
+      for (let r = -1; r < 2; r++) for (let q = -1; q < 2; q++) {
+        const a = []; for (const [i, j] of [[0, 0], [-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]]) { const p = add(add(c, u, q + i), v, r + j), x = at(F * p[0] / p[2] + cx, F * p[1] / p[2] + cy); if (x) a.push(x); }
+        const med = [0, 1, 2].map(z => a.map(x => x[z]).sort((x, y) => x - y)[a.length >> 1] || 0), top = Math.max(...med, 30);
+        rgb.push(med); ok.push(a.length === 5 && a.filter(x => Math.max(Math.abs(x[0] - med[0]), Math.abs(x[1] - med[1]), Math.abs(x[2] - med[2])) < top * 0.28).length >= 4);
+      }
+      if (ok.filter(Boolean).length > 2) out.push({ s, rgb, ok, tilt });
+    }
+    return out;
+  });
+}
 const visibleFrom = (a, b, f) => { const l = VIEW[f][0].map(i => b[i]); return match(a, l, l.map(() => true), f).miss > 1; };
 
-root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, add, mul, dot, cross, norm, rotAbout };
+root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
 })(typeof self !== 'undefined' ? self : globalThis);
