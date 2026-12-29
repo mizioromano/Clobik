@@ -68,7 +68,7 @@ class Guide {
     this.mode = 'solving'; this.means = r.means; this.state = r.solved.state; this.onChange('solving');
     try { const plan = await this.solve(this.state); if (run !== this.run) return; this.plan = plan; }
     catch { if (run !== this.run) return; this.reset(); this.note = 'Calcolo non riuscito. Riprovo con una nuova lettura.'; return this.onChange('retry'); }
-    this.idx = 0; this.mode = this.plan.length ? 'guide' : 'done'; this.settle(); this.onChange('ready');
+    this.note = ''; this.idx = 0; this.mode = this.plan.length ? 'guide' : 'done'; this.settle(); this.onChange('ready');
   }
   settle() { this.agree = 0; this.wrong = ['', 0]; this.mute = performance.now() + 150; }
   next(auto) {

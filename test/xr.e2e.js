@@ -5,14 +5,14 @@ http.createServer((q,r)=>{const f=p.join(A,q.url==='/'?'index.html':q.url.slice(
 (async()=>{const b=await chromium.launch({args:['--use-gl=swiftshader','--enable-unsafe-swiftshader']});const pg=await b.newPage({viewport:{width:1100,height:620},deviceScaleFactor:+(process.env.DSF||1)});
 pg.on('console',m=>{if(!/GPU stall|GL Driver/.test(m.text()))console.log('C',m.text())});pg.on('pageerror',e=>console.log('ERR',e.message,(e.stack||'').split('\n').slice(1,3).join('|')));
 await pg.addInitScript({path:p.join(__dirname,'node_modules/iwer/build/iwer.min.js')});
-await pg.addInitScript(FOV=>{
+await pg.addInitScript(([FOV,VIDEO])=>{
   const dev=self.__dev=new IWER.XRDevice(IWER.metaQuest3,{stereoEnabled:false});dev.installRuntime({forceInstall:true});
-  dev.position.set(0,1.5,0);dev.ipd=0.063;if(FOV)dev.fovy=FOV;
+  dev.position.set(0,1.5,0);dev.ipd=0.063;if(FOV)dev.fovy=FOV;if(VIDEO)delete self.MediaStreamTrackProcessor;
   const cv=document.createElement('canvas');cv.width=1280;cv.height=960;self.__camcv=cv;
   const tr=()=>{const s=cv.captureStream(30);Object.defineProperty(s.getVideoTracks()[0],'label',{value:'camera 1, facing back'});return s};
-  navigator.mediaDevices.getUserMedia=async()=>tr();
+  navigator.mediaDevices.getUserMedia=async()=>self.__tr=tr();
   navigator.mediaDevices.enumerateDevices=async()=>[{kind:'videoinput',label:'camera 1, facing back',deviceId:'a'},{kind:'videoinput',label:'camera 2, facing back',deviceId:'b'}];
-},+(process.env.FOV||0));
+},[+(process.env.FOV||0),process.env.VIDEO]);
 await pg.goto('http://localhost:'+(process.env.PORT||8124)+'/');await pg.waitForTimeout(1500);await pg.screenshot({path:'/tmp/x0.png'});
 await pg.evaluate(([PITCH,NOBLACK])=>{
   const C=Cubo,G=Disegno,cv=__camcv,g=cv.getContext('2d',{alpha:false});
@@ -27,9 +27,9 @@ await pg.evaluate(([PITCH,NOBLACK])=>{
     const hy=0.05*Math.sin(now/1700),hp=-0.42+0.03*Math.sin(now/1300),hd=[0.01*Math.sin(now/1100),1.5+0.006*Math.sin(now/900),0];
     __dev.position.set(...hd);const cy=Math.cos(hy/2),sy=Math.sin(hy/2),cp=Math.cos(hp/2),sp=Math.sin(hp/2);__dev.quaternion.set(cy*sp,sy*cp,-sy*sp,cy*cp);
     // orientazioni: due viste d'angolo coprono tutte le facce; in guida cambia vista se la mossa non si vede
-    const V=[[-.55,.5,.08],[.9,.45,-.1],[2.45,-.55,.12],[-2.4,-.5,0],[1.8,.5,.3],[.3,-1.05,.1]];if(q.mode==='scan')sim.view=Math.floor((now-(sim.s0||=now))/900)%6;const vv=V[sim.view%6]; 
+    const V=[[-.55,.5,.08],[.9,.45,-.1],[2.45,-.55,.12],[-2.4,-.5,0],[1.8,.5,.3],[.3,-1.05,.1]];if(q.mode==='scan')sim.view=Math.floor((now-(sim.s0||=now))/1400)%6;const vv=V[sim.view%6]; 
     const want=euler(vv[0]+0.1*Math.sin(now/2000),vv[1],vv[2]);
-    if(!sim.R)sim.R=want;sim.R=sim.R.map((r,i)=>C.add(C.mul(r,0.85),want[i],0.15));{let c=T(sim.R),x=C.norm(c[0]),y=C.norm(C.add(c[1],x,-C.dot(c[1],x)));sim.R=T([x,y,C.cross(x,y)])}
+    if(!sim.R)sim.R=want;{const k=1-Math.exp(-Math.min(200,now-(sim.last||now))/130);sim.last=now;sim.R=sim.R.map((r,i)=>C.add(C.mul(r,1-k),want[i],k))}{let c=T(sim.R),x=C.norm(c[0]),y=C.norm(C.add(c[1],x,-C.dot(c[1],x)));sim.R=T([x,y,C.cross(x,y)])}
     const of=sim.off||[0,0,0],cw=[0.02*Math.sin(now/2300)+of[0],1.31+0.01*Math.cos(now/1900)+of[1],-0.36+of[2]];
     // telecamera vera
     const hr=v=>C.rotAbout(C.rotAbout(v,[1,0,0],hp),[0,1,0],hy),cr=v=>C.rotAbout(v,[1,0,0],-PITCH);
@@ -50,8 +50,8 @@ await pg.evaluate(([PITCH,NOBLACK])=>{
     setTimeout(tick,25)}
   tick();
 },[PITCH,!process.env.NERO]);
-await pg.click("#go",{timeout:5000});await pg.waitForFunction(()=>document.getElementById('go').textContent==='Entra in AR',null,{timeout:12000});await pg.screenshot({path:'/tmp/x05.png'});await pg.click("#go");const t=Date.now();let last='',shot=0;
-while(Date.now()-t<LIM){const s=await pg.evaluate(()=>{const c=__cubo,q=c.guide;return{mode:q.mode,shots:q.shots.length,cand:q.cand.map(c=>c.num.join('')).join(),idx:q.idx,len:q.plan.length,mv:q.move,same:q.state===__sim.real,note:q.note,log:__sim.log.splice(0).join(),ms:+c.stats.ms.toFixed(1),loop:+c.stats.loop.toFixed(0),hz:+c.stats.hz.toFixed(0),n:document.getElementById('note').textContent}});
+await pg.click("#go",{timeout:5000});await pg.waitForFunction(()=>document.getElementById('go').textContent==='Entra in AR',null,{timeout:12000});await pg.screenshot({path:'/tmp/x05.png'});await pg.click("#go");if(process.env.STOP){await pg.waitForTimeout(300);await pg.evaluate(()=>__tr.getTracks().forEach(t=>t.stop()))}const t=Date.now();let last='',last2,shot=0;
+while(Date.now()-t<LIM){const s=await pg.evaluate(()=>{const c=__cubo,q=c.guide;return{mode:q.mode,shots:q.shots.length,cand:q.cand.map(c=>c.num.join('')).join(),idx:q.idx,len:q.plan.length,mv:q.move,same:q.state===__sim.real,note:q.note,log:__sim.log.splice(0).join(),ms:+c.stats.ms.toFixed(1),loop:+c.stats.loop.toFixed(0),hz:+c.stats.hz.toFixed(0),cam:c.stats.cam,via:c.stats.via,again:c.stats.again,n:document.getElementById('note').textContent}});
  const k=[s.mode,s.shots,s.idx,s.len].join();if(k!==last){console.log(((Date.now()-t)/1000).toFixed(1),JSON.stringify(s));last=k}
  if(s.mode==='scan'&&s.shots===3&&shot<1){shot=1;await pg.screenshot({path:'/tmp/x1.png'});fs.writeFileSync('/tmp/p1.png',Buffer.from((await pg.evaluate(()=>__cubo.pc.toDataURL())).split(',')[1],'base64'))}
  if(s.mode==='guide'&&s.idx>=1&&shot<2){shot=2;await pg.waitForTimeout(350);await pg.screenshot({path:'/tmp/x2.png'});fs.writeFileSync('/tmp/cam.png',Buffer.from((await pg.evaluate(()=>__camcv.toDataURL())).split(',')[1],'base64'))}
@@ -62,6 +62,6 @@ while(Date.now()-t<LIM){const s=await pg.evaluate(()=>{const c=__cubo,q=c.guide;
   console.log('prima',await st());await hit(880,'fatto','next');await hit(670,'indietro','back');await hit(456,'rileggi','nuovo');break}
  if(s.mode==='guide'&&s.idx>=3&&shot<3){shot=3;await pg.waitForTimeout(300);await pg.screenshot({path:'/tmp/x3.png'})}
  if(process.env.FUORI&&s.mode==='guide'&&s.idx>=1&&!globalThis.fu){globalThis.fu=1;const fr=()=>pg.evaluate(()=>JSON.stringify(__cubo.frame));console.log(await fr());for(const [x,y,z] of [[-.2,0,0],[.2,0,0],[0,0,-.9],[0,0,0],[5,0,0]]){await pg.evaluate(o=>{__sim.off=o},[x,y,z]);await pg.waitForTimeout(1700);console.log([x,y,z],await fr());await pg.screenshot({path:`/tmp/f${x}${z}.png`})}break}
- if(s.mode==='done'||(process.env.SCAN&&s.mode==='guide'))break;await pg.waitForTimeout(60)}
-if((await pg.evaluate(()=>__cubo.guide.mode))==='scan')console.log(await pg.evaluate(async()=>{const pal={U:'#d2d0c8',R:'#a51c2c',F:'#1d8f52',D:'#dcc022',L:'#e2672a',B:'#22509c'};const m={};for(const k in pal)m[k]=Cubo.lab([1,3,5].map(q=>parseInt(pal[k].slice(q,q+2),16)));const lb=r=>r.map(c=>Cubo.nearest(Cubo.lab(c),m)).join('');let o='shots '+__cubo.guide.shots.map(s=>lb(s.rgb)).join(' ')+'\nreal '+__sim.real.match(/.{9}/g).join(' ');for(let i=0;i<12;i++){await new Promise(r=>setTimeout(r,450));const g=__camcv.getContext('2d').getImageData(400,150,520,520);const f=Cubo.detect(g.data,520,520,6);o+='\n'+__sim.view+' '+f.map(d=>lb(d.rgb)+d.n+' '+d.ok.map(Number).join('')).join(' | ')}return o}));console.log(await pg.evaluate(()=>{const q=(a,k)=>{a=[...a].sort((x,y)=>x-y);return[a[a.length>>1],a[a.length*.95|0]].map(v=>v?.toFixed(1))};return JSON.stringify({campioni:__sim.err.length,mm:q(__sim.err.map(e=>e[0])),gradi:q(__sim.err.map(e=>e[1]))})}));
+ last2=s;if(s.mode==='done'||(process.env.SCAN&&s.mode==='guide'))break;await pg.waitForTimeout(60)}
+console.log('fine',JSON.stringify(last2));if((await pg.evaluate(()=>__cubo.guide.mode))==='scan')console.log(await pg.evaluate(async()=>{const pal={U:'#d2d0c8',R:'#a51c2c',F:'#1d8f52',D:'#dcc022',L:'#e2672a',B:'#22509c'};const m={};for(const k in pal)m[k]=Cubo.lab([1,3,5].map(q=>parseInt(pal[k].slice(q,q+2),16)));const lb=r=>r.map(c=>Cubo.nearest(Cubo.lab(c),m)).join('');let o='shots '+__cubo.guide.shots.map(s=>lb(s.rgb)).join(' ')+'\nreal '+__sim.real.match(/.{9}/g).join(' ');for(let i=0;i<12;i++){await new Promise(r=>setTimeout(r,450));const g=__camcv.getContext('2d').getImageData(400,150,520,520);const f=Cubo.detect(g.data,520,520,6);o+='\n'+__sim.view+' '+f.map(d=>lb(d.rgb)+d.n+' '+d.ok.map(Number).join('')).join(' | ')}return o}));console.log(await pg.evaluate(()=>{const q=(a,k)=>{a=[...a].sort((x,y)=>x-y);return[a[a.length>>1],a[a.length*.95|0]].map(v=>v?.toFixed(1))};return JSON.stringify({campioni:__sim.err.length,mm:q(__sim.err.map(e=>e[0])),gradi:q(__sim.err.map(e=>e[1]))})}));
 await pg.waitForTimeout(300);await pg.screenshot({path:'/tmp/x9.png'});await b.close();process.exit()})();

@@ -9,7 +9,7 @@ const AWAY = 0.24, ABOVE = 0.10, BIG = 0.021; // guida oltre il cubo vero, così
 const cal = { yaw: 0, pitch: 0.19, x: 0.032, y: -0.0125, z: -0.075, lag: 90, f: 868 / 1280 };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=7'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=8'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -24,6 +24,7 @@ const guide = new self.Guide(solve, ev => { dirty = true; turnStart = performanc
 const video = $('cam'); let stream = null, side = -1;
 const fail = name => Object.assign(new Error(name), { name });
 const closeCam = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; camOk = false; };
+let camId = null, reviving = false;
 let camOk = false;                   // vero solo dopo aver visto immagini reali
 // Chiede il permesso quando la pagina è ancora visibile: durante l'AR la finestra del permesso non si può usare.
 async function openCam() {
@@ -58,7 +59,7 @@ async function openCam() {
       if (d && d.label !== label()) { stream.getTracks().forEach(t => t.stop()); stream = await get({ deviceId: { exact: d.deviceId } }); }
       log(`Provo: ${label()}`); video.srcObject = stream; video.hidden = false; video.play().catch(() => { });
       await realFrames(list.length > 1 ? 7000 : 15000);
-      const backs = list.filter(x => x && back(x)); side = backs.length > 1 && backs.indexOf(d) === 1 ? 1 : -1; camOk = true;
+      const backs = list.filter(x => x && back(x)); side = backs.length > 1 && backs.indexOf(d) === 1 ? 1 : -1; camOk = true; camId = stream.getVideoTracks()[0].getSettings?.().deviceId || d?.deviceId; pump();
       const t = stream.getVideoTracks()[0].getSettings?.() || {}; log(`Immagini in arrivo: ${t.width || video.videoWidth}x${t.height || video.videoHeight}`); return;
     } catch (e) { log(`${d?.label || label()}: ${e.name}`); error = e; }
   }
@@ -79,28 +80,53 @@ async function realFrames(ms) {
   throw fail(dark ? 'Nera' : 'Ferma');
 }
 
-// ---- riconoscimento nel worker, un fotogramma alla volta ----
-const det = new Worker('detector-worker.js?v=7'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
-let lookAt = 0, preview = null, liveAt = 0, faceAt = 0; // anteprima, ultimo fotogramma diverso, ultima faccia trovata
-const stats = { ms: 0, loop: 0, hz: 0, last: 0 };
-function push(now) {
-  if (busy && now - busy < 1500) return;
-  if (video.readyState < 2 || (video.currentTime === sent && now - sentAt < 60)) return;
-  sent = video.currentTime; sentAt = now; busy = now; const id = ++frameId;
-  const W = video.videoWidth, H = video.videoHeight;
-  let r = roi && now - roiT < 350 ? roi : null;
-  if (!r) r = [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 460, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 480, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 560, min: 5 }][++search % 3];
-  createImageBitmap(video).then(bmp => { tcap = now; const look = guide.mode === 'scan' && now - lookAt > 120; if (look) lookAt = now; det.postMessage({ bmp, roi: r, id, look }, [bmp]); }, () => { busy = 0; });
+// ---- fotogrammi ----
+// Legge i fotogrammi direttamente dalla traccia: durante l'AR la pagina non è visibile e il browser può rallentare l'elemento video.
+let fresh = null, freshAt = 0, seenTime = -1, reader = null; // ultimo fotogramma non ancora usato
+async function pump() {
+  reader?.cancel().catch(() => { }); reader = null; fresh?.close(); fresh = null; if (!self.MediaStreamTrackProcessor) return;
+  try {
+    const r = reader = new MediaStreamTrackProcessor({ track: stream.getVideoTracks()[0], maxBufferSize: 1 }).readable.getReader();
+    for (;;) { const { value, done } = await r.read(); if (done || reader !== r) { value?.close(); return; } fresh?.close(); fresh = value; freshAt = performance.now(); if (!session) { fresh.close(); fresh = null; } }
+  } catch (e) { log(`Lettura diretta: ${e.name}`); }
 }
-det.onmessage = ({ data: d }) => {
-  if (d.id !== frameId) return;
-  busy = 0; const now = performance.now(); stats.ms += (d.ms - stats.ms) * 0.1; stats.loop += (now - tcap - stats.loop) * 0.1; stats.hz += (1000 / Math.max(1, now - stats.last) - stats.hz) * 0.1; stats.last = now;
-  if (d.faces.length) faceAt = now;
-  if (d.faces.length || d.preview?.light > 12) camOk = true;
-  if (d.preview) { preview?.img.close(); preview = { ...d.preview, faces: d.faces, n: (preview?.n || 0) + 1 }; if (d.preview.changed) liveAt = now; }
-  if (session) found(d.faces, now);
-};
-det.onerror = e => { console.error('detector', e.message); };
+// la telecamera si è fermata entrando in AR: la riapre, il permesso c'è già
+async function revive() {
+  if (reviving) return; reviving = true; stats.again++;
+  try { stream?.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: camId ? { exact: camId } : undefined, width: { ideal: 1280 }, height: { ideal: 960 } } }); video.srcObject = stream; video.play().catch(() => { }); pump(); }
+  catch (e) { log(`Riapertura: ${e.name}`); }
+  setTimeout(() => { reviving = false; }, 2500);
+}
+
+// ---- riconoscimento: due worker, sempre sul fotogramma più recente ----
+const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, via: '' }, tally = { t: 0, cam: 0, det: 0 };
+let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
+let light = 99, liveAt = 0, faceAt = 0, seenFaces = [];
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=8'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+function push(now) {
+  // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
+  const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null;
+  if (fresh) { src = fresh; W = src.displayWidth; H = src.displayHeight; stats.via = 'diretta'; }
+  else if (alive && now - freshAt > 400 && video.readyState >= 2 && video.currentTime !== seenTime) { src = video; seenTime = video.currentTime; W = video.videoWidth; H = video.videoHeight; stats.via = 'video'; }
+  if (src) { try { eye.load(src, W, H); frameNo++; frameAt = liveAt = now; tally.cam++; } finally { fresh?.close(); fresh = null; } }
+  else if (now - Math.max(liveAt, startAt) > 1500) revive();
+  // 2. pixel pronti -> worker
+  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
+  // 3. worker libero -> chiede la zona del cubo nell'ultimo fotogramma
+  const d = dets.find(d => !d.job); if (!d || grabbed === frameNo || !['scan', 'guide', 'done'].includes(guide.mode)) return;
+  let r = roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
+  const x = Math.max(0, r.x), y = Math.max(0, r.y); r = { ...r, x, y, w: Math.min(W, r.x + r.w) - x, h: Math.min(H, r.y + r.h) - y }; if (r.w < 40 || r.h < 40) { roi = null; return; }
+  const s = Math.min(1, r.max / Math.max(r.w, r.h)), w = Math.round(r.w * s), h = Math.round(r.h * s);
+  grabbed = frameNo; d.job = { id: ++jobId, t: now, at: frameAt, roi: r, w, h, read: eye.grab(r, w, h) };
+}
+function result(d, m) {
+  const j = d.job; if (!j || m.id !== j.id) return; d.job = null; const now = performance.now(); tally.det++;
+  stats.ms += (m.ms - stats.ms) * 0.1; stats.loop += (now - j.at - stats.loop) * 0.1; light = m.light;
+  if (m.id < lastId || !session) return; lastId = m.id; tcap = j.at; seenFaces = m.faces; if (m.faces.length) faceAt = now; found(m.faces, now);
+}
+function measure(now) { const s = (now - tally.t) / 1000; if (s < 0.7) return; stats.cam = Math.round(tally.cam / s); stats.hz = Math.round(tally.det / s); tally.t = now; tally.cam = tally.det = 0; dirty = true; }
+
+
 
 // ---- pose ----
 const hist = []; let head = null;     // posa della testa nel mondo
@@ -117,26 +143,27 @@ function camToHead() {
   const r = v => rotAbout(rotAbout(v, [1, 0, 0], -cal.pitch), [0, 1, 0], cal.yaw);
   return M.from(r([1, 0, 0]), r([0, -1, 0]), r([0, 0, -1]), [cal.x * side, cal.y, cal.z]);
 }
+const SCAN = 300, FOLLOW = 260; // lato massimo, in pixel, della zona letta quando il cubo è già stato trovato
 const col = (m, i) => [m[i * 4], m[i * 4 + 1], m[i * 4 + 2]];
 let cube = null;                      // {x,y,z,t,seen} nel mondo, assi unitari
 function found(faces, now) {
-  const F = cal.f * video.videoWidth, cx = video.videoWidth / 2, cy = video.videoHeight / 2, hm = headAt(tcap - cal.lag);
+  const F = cal.f * W, cx = W / 2, cy = H / 2, hm = headAt(tcap - cal.lag);
   if (!hm) return;
-  const W = M.mul(hm, camToHead());
+  const Q = M.mul(hm, camToHead());
   if (faces.length) {
     const p = faces.flatMap(f => f.quad), x0 = Math.min(...p.map(q => q[0])), x1 = Math.max(...p.map(q => q[0])), y0 = Math.min(...p.map(q => q[1])), y1 = Math.max(...p.map(q => q[1])), s = Math.max(x1 - x0, y1 - y0) * 1.7;
-    roi = { x: (x0 + x1 - s) / 2, y: (y0 + y1 - s) / 2, w: s, h: s, max: guide.mode === 'scan' ? 400 : 330, min: 5 }; roiT = now;
+    roi = { x: (x0 + x1 - s) / 2, y: (y0 + y1 - s) / 2, w: s, h: s, max: guide.mode === 'scan' ? SCAN : FOLLOW, min: 5 }; roiT = now;
   }
   framing(faces, now);
   const before = guide.canSee, got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
   if (guide.mode === 'scan') {
-    if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy).sort((a, b) => a.e - b.e)[0]; anchor = M.pt(W, mul(P.t, CUBIE)); anchorT = now; }
+    if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy).sort((a, b) => a.e - b.e)[0]; anchor = M.pt(Q, mul(P.t, CUBIE)); anchorT = now; }
     cube = null; return;
   }
   if (!got?.length) return;
   got.sort((a, b) => Math.hypot(b.quad[0][0] - b.quad[2][0], b.quad[0][1] - b.quad[2][1]) - Math.hypot(a.quad[0][0] - a.quad[2][0], a.quad[0][1] - a.quad[2][1]));
   const q = got[0].quad, cell = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) / 3;
-  const world = P => { const R = [0, 1, 2].map(j => norm(add(M.pt(W, [P.m[0][j], P.m[1][j], P.m[2][j]]), M.pt(W, [0, 0, 0]), -1))); return { x: R[0], y: R[1], z: R[2], p: M.pt(W, mul(P.t, CUBIE)), rms: P.rms }; };
+  const world = P => { const R = [0, 1, 2].map(j => norm(add(M.pt(Q, [P.m[0][j], P.m[1][j], P.m[2][j]]), M.pt(Q, [0, 0, 0]), -1))); return { x: R[0], y: R[1], z: R[2], p: M.pt(Q, mul(P.t, CUBIE)), rms: P.rms }; };
   const cs = C.solveCube(got, F, cx, cy).filter(P => P.rms < Math.max(1.2, cell * 0.1)).map(world); if (!cs.length) return;
   const near = c => cube ? dot(c.x, cube.x) + dot(c.y, cube.y) + dot(c.z, cube.z) : 0;
   let b = cs[0]; if (cs[1] && cs[1].rms < cs[0].rms * 1.7 + 0.15 && near(cs[1]) > near(cs[0])) b = cs[1];
@@ -153,7 +180,7 @@ let frameNow = { ok: false, text: 'Cubo non inquadrato' }, frameNext = '', frame
 function framing(faces, now) {
   const say = (ok, text) => { if (frameNow.text !== text) { frameNow = { ok, text }; dirty = true; } };
   if (!faces.length) { if (now - frameT > (guide.mode === 'guide' ? 1200 : 600)) say(false, 'Cubo non inquadrato'); return; } // durante un giro le mani lo coprono per un attimo
-  const W = video.videoWidth, H = video.videoHeight, p = faces.flatMap(f => f.quad), xs = p.map(q => q[0]), ys = p.map(q => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const p = faces.flatMap(f => f.quad), xs = p.map(q => q[0]), ys = p.map(q => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   const edge = Math.max(...faces.map(f => Math.max(Math.hypot(f.quad[1][0] - f.quad[0][0], f.quad[1][1] - f.quad[0][1]), Math.hypot(f.quad[2][0] - f.quad[1][0], f.quad[2][1] - f.quad[1][1])))) / W, m = 0.06;
   const text = edge < 0.05 ? 'Avvicina il cubo' : edge > 0.3 ? 'Allontana il cubo' : x0 < W * m ? 'Sposta il cubo a destra' : x1 > W * (1 - m) ? 'Sposta il cubo a sinistra' : y0 < H * m ? 'Abbassa il cubo' : y1 > H * (1 - m) ? 'Alza il cubo' : 'Cubo inquadrato';
   frameT = now; frameN = text === frameNext ? frameN + 1 : 1; frameNext = text;
@@ -185,8 +212,8 @@ function words() {
   const n = guide.shots.length;
   if (guide.mode === 'scan') {
     const t = performance.now();
-    if (t - Math.max(liveAt, startAt) > 3000) return ['Telecamera ferma', 'Torno alla pagina per riattivarla…'];
-    if (preview && preview.light < 12) return ['Immagine troppo buia', 'Accendi una luce: nel riquadro devi vedere bene il cubo.'];
+    if (t - Math.max(liveAt, startAt) > 3000) return ['Telecamera ferma', 'La sto riaprendo…'];
+    if (light < 12) return ['Immagine troppo buia', 'Accendi una luce: nel riquadro devi vedere bene il cubo.'];
     if (!guide.note && !guide.covered && t - Math.max(faceAt, startAt) > 3500) return [n ? `${n} facce lette su 6` : 'Non vedo ancora il cubo', 'Gira una faccia verso di te e tieni le dita sui bordi.'];
   }
   if (guide.mode === 'scan') return [n ? `${n} facce lette su 6` : 'Guarda il cubo', guide.covered ? 'Sposta le dita: una casella è coperta.' : guide.note || (n ? 'Giralo e mostrami le altre, in qualsiasi ordine.' : 'Tienilo davanti a te, a circa 35 cm.')];
@@ -199,26 +226,22 @@ let lastKey = '';
 function paint(gl) {
   const [a, b] = words(), inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done';
   const items = done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['nuovo', 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : scan ? [['nuovo', 'Ricomincia']] : [];
-  const key = [a, b, hover, scan ? preview?.n : 0, guide.mode, guide.shots.length, guide.idx, frameNow.text].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
+  const key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
   const g = pg, W = pc.width, H = pc.height, signal = scan || inGuide, tint = frameNow.ok ? '#2fe07f' : '#ffd500'; g.clearRect(0, 0, W, H);
   g.fillStyle = '#0046ad'; g.beginPath(); g.roundRect(8, 8, W - 16, H - 16, 40); g.fill(); if (signal) { g.strokeStyle = tint; g.lineWidth = 14; g.stroke(); }
-  const x = scan ? 474 : 44, room = W - x - 40; g.textBaseline = 'alphabetic';
+  const x = 44, room = W - x - 40; g.textBaseline = 'alphabetic';
   const fit = (s, px, wt) => { do g.font = `${wt} ${px}px Rubik, sans-serif`; while (g.measureText(s).width > room && (px -= 2) > 20); };
   if (signal) { // il segnale: colore, simbolo e parole
     g.font = '700 34px Rubik, sans-serif'; const w = g.measureText(frameNow.text).width + 84; g.fillStyle = tint; g.beginPath(); g.roundRect(x, 34, w, 56, 28); g.fill();
     g.fillStyle = g.strokeStyle = '#06210f'; g.fillText(frameNow.text, x + 62, 74); g.lineWidth = 7; g.lineCap = g.lineJoin = 'round'; g.beginPath();
     if (frameNow.ok) { g.moveTo(x + 24, 63); g.lineTo(x + 33, 73); g.lineTo(x + 48, 51); } else { g.moveTo(x + 36, 48); g.lineTo(x + 36, 63); g.moveTo(x + 36, 76); g.lineTo(x + 36, 76.1); } g.stroke();
+    g.fillStyle = '#cfe0ff'; g.font = '500 26px Rubik, sans-serif'; g.textAlign = 'right'; g.fillText(`${stats.cam} immagini/s · ${stats.hz} letture/s · ${Math.round(stats.loop)} ms`, W - 44, 71); g.textAlign = 'left';
   }
-  g.fillStyle = '#fff'; fit(a, scan ? 46 : 66, 800); g.fillText(a, x, scan ? 140 : signal ? 168 : 110); g.fillStyle = '#cfe0ff';
-  if (scan) { // testo su due righe accanto all'immagine
-    g.font = '500 28px Rubik, sans-serif'; let line = '', y = 178; for (const w of b.split(' ')) { if (g.measureText(line + w).width > room) { g.fillText(line, x, y); y += 32; line = ''; } line += w + ' '; } g.fillText(line, x, y);
-    const X = 32, Y = 32, pw = 420, ph = H - 64; g.fillStyle = '#000'; g.fillRect(X, Y, pw, ph);
-    if (preview) { const k = Math.min(pw / preview.W, ph / preview.H), ox = X + (pw - preview.W * k) / 2, oy = Y + (ph - preview.H * k) / 2; g.drawImage(preview.img, ox, oy, preview.W * k, preview.H * k); g.lineWidth = 5; for (const f of preview.faces) { g.strokeStyle = f.known ? '#fff' : '#ff4fd8'; g.beginPath(); f.quad.forEach(q => g.lineTo(ox + q[0] * k, oy + q[1] * k)); g.closePath(); g.stroke(); } }
-    for (let i = 0; i < 6; i++) for (let j = 0; j < 9; j++) { const s = guide.shots[i]; g.fillStyle = s ? s.rgb[j] ? `rgb(${s.rgb[j].map(Math.round)})` : '#000' : '#00296b'; g.fillRect(x + i * 84 + (j % 3) * 23, 224 + (j / 3 | 0) * 23, 21, 21); }
-  } else { fit(b, 38, 500); g.fillText(b, x, signal ? 224 : 166); }
+  g.fillStyle = '#fff'; fit(a, 66, 800); g.fillText(a, x, signal ? 168 : 110); g.fillStyle = '#cfe0ff'; fit(b, 38, 500); g.fillText(b, x, signal ? 224 : 166);
+  if (scan) for (let i = 0; i < 6; i++) for (let j = 0; j < 9; j++) { const s = guide.shots[i]; g.fillStyle = s ? s.rgb[j] ? `rgb(${s.rgb[j].map(Math.round)})` : '#000' : '#00296b'; g.fillRect(x + i * 108 + (j % 3) * 31, 256 + (j / 3 | 0) * 31, 29, 29); }
   if (inGuide) { const w = room - 654; g.fillStyle = '#00296b'; g.beginPath(); g.roundRect(x, 296, w, 18, 9); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.roundRect(x, 296, Math.max(18, w * guide.idx / guide.plan.length), 18, 9); g.fill(); }
-  const bw = done ? 260 : 200, gap = 14, bx = scan ? x : W - 40 - items.length * bw - (items.length - 1) * gap;
-  buttons = items.map(([id, label], i) => { const r = { id, x: bx + i * (bw + gap), y: scan ? 302 : 256, w: bw, h: scan ? 58 : 96 }, main = id === 'next' || done; g.fillStyle = hover === id ? '#fff' : main ? '#ff4fd8' : '#00296b'; g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 24); g.fill(); g.fillStyle = hover === id || main ? '#14021a' : '#fff'; g.font = `600 ${scan ? 30 : 36}px Rubik, sans-serif`; g.textAlign = 'center'; g.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 12); g.textAlign = 'left'; return r; });
+  const bw = done || scan ? 260 : 200, gap = 14, bx = W - 40 - items.length * bw - (items.length - 1) * gap;
+  buttons = items.map(([id, label], i) => { const r = { id, x: bx + i * (bw + gap), y: 256, w: bw, h: 96 }, main = id === 'next' || done; g.fillStyle = hover === id ? '#fff' : main ? '#ff4fd8' : '#00296b'; g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 24); g.fill(); g.fillStyle = hover === id || main ? '#14021a' : '#fff'; g.font = `600 36px Rubik, sans-serif`; g.textAlign = 'center'; g.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 12); g.textAlign = 'left'; return r; });
   gl.setPanel(pc);
 }
 function press(id) {
@@ -228,7 +251,7 @@ function press(id) {
 function placePanel(now) {
   const hp = col(head, 3), fwd = norm([-head[8], 0, -head[10]]);
   const goal = anchor && now - anchorT < 2500 ? add(add(anchor, [0, 1, 0], ABOVE), fwd, AWAY) : add(add(hp, fwd, 0.6), [0, 1, 0], -0.08);
-  if (guide.mode === 'guide') goal.splice(0, 3, ...add(goal, norm(cross(fwd, [0, 1, 0])), 0.07)); // il cubo virtuale sta a sinistra: centra l'insieme
+  if (guide.mode === 'guide' || guide.mode === 'scan') goal.splice(0, 3, ...add(goal, norm(cross(fwd, [0, 1, 0])), 0.08)); // a sinistra c'è il cubo virtuale o il riquadro della telecamera: centra l'insieme
   if (!panel) panel = { p: goal }; const d = Math.hypot(...add(goal, panel.p, -1));
   if (d > 0.08) moving = true; else if (d < 0.008) moving = false; if (moving) panel.p = add(mul(panel.p, 0.88), goal, 0.12);
   const z = norm(add(hp, panel.p, -1)), x = norm(cross([0, 1, 0], z)); panel.m = M.from(x, cross(z, x), z, panel.p);
@@ -253,14 +276,15 @@ const onSelect = e => { const s = e.inputSource, id = inputs.get(s); if (id) { i
 
 // ---- ciclo AR ----
 let lost = false, startAt = 0, session = null, space = null, gl = null, layer = null;
-const view = M.inv;
+const PV = 0.12; const broken = new Set(); // altezza del riquadro della telecamera, sempre visibile accanto al pannello
+const safe = (what, f) => { try { f(); } catch (e) { if (!broken.has(what)) { broken.add(what); log(`Errore in AR (${what}): ${e.message}`); } } }; // un errore in un pezzo non deve far sparire il resto
 function draw(t, frame) {
   session.requestAnimationFrame(draw);
-  const now = performance.now(), vp = frame.getViewerPose(space); push(now); if (!vp) return;
+  const now = performance.now(), vp = frame.getViewerPose(space); if (!vp) return; safe('telecamera', () => push(now)); measure(now);
   const o = vp.transform; head = quatM(o.orientation, o.position); hist.push({ t: now, m: head }); if (hist.length > 60) hist.shift();
   // senza immagini l'AR è inutile: torna alla pagina, dove il permesso si può dare
-  if (guide.mode === 'scan' && (now - Math.max(liveAt, startAt) > 5000 || (!camOk && now - startAt > 7000))) { lost = true; session.end().catch(() => { }); return; }
-  placePanel(now); hands(frame, now); paint(gl);
+  if (guide.mode === 'scan' && (now - Math.max(liveAt, startAt) > 9000)) { lost = true; session.end().catch(() => { }); return; }
+  placePanel(now); safe('mani', () => hands(frame, now)); safe('pannello', () => paint(gl));
   const g = gl.g; let big = null;
   if (guide.move) {
     const m = guide.move, q = C.turns(m), x = Math.max(0, Math.min(1, ((now - turnStart) % 1900 - 350) / 900)), e = x * x * (3 - 2 * x), c = new Mesh(), R = isometric();
@@ -268,23 +292,29 @@ function draw(t, frame) {
     big = M.from(col(face, 0), col(face, 1), col(face, 2), M.pt(panel.m, [-PW / 2 - 0.082, 0, 0]), BIG);
     S.cube(c, guide.state, e ? { f: m[0], ang: (q === 3 ? 1 : -q) * Math.PI / 2 * e } : null); S.arrows(c, m, now, M.pt(M.inv(big), col(head, 3))); gl.upload('big', c);
   }
+  // riquadro con quello che vede la telecamera, e il contorno delle facce trovate
+  const pw = PV * W / H, pv = M.from(col(panel.m, 0), col(panel.m, 1), col(panel.m, 2), M.pt(panel.m, guide.mode === 'scan' ? [-(PW + pw) / 2 - 0.012, 0, 0] : [0, (PH + PV) / 2 + 0.012, 0])), marks = new Mesh(), Z = [0, 0, 1], at = ([x, y]) => [(x / W - 0.5) * pw, (0.5 - y / H) * PV, 0.002];
+  const bx = pw / 2 + 0.002, by = PV / 2 + 0.002, corner = [[-bx, -by, 0], [bx, -by, 0], [bx, by, 0], [-bx, by, 0]]; for (let i = 0; i < 4; i++) marks.line(corner[i], corner[(i + 1) % 4], Z, 0.002, frameNow.ok ? [0.18, 0.88, 0.5] : [1, 0.84, 0]);
+  if (now - faceAt < 250) for (const f of seenFaces) for (let i = 0; i < 4; i++) marks.line(at(f.quad[i]), at(f.quad[(i + 1) % 4]), Z, 0.0008, S.PINK);
+  gl.upload('marks', marks);
   g.bindFramebuffer(g.FRAMEBUFFER, layer.framebuffer); g.clearColor(0, 0, 0, 0); g.enable(g.DEPTH_TEST); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
   for (const v of vp.views) {
     const w = layer.getViewport(v); g.viewport(w.x, w.y, w.width, w.height); const VP = M.mul(v.projectionMatrix, v.transform.inverse.matrix);
     gl.drawPanel(M.mul(VP, panel.m), PW, PH); if (big) gl.draw('big', M.mul(VP, big));
+    const pm = M.mul(VP, pv); eye.draw(pm, pw, PV); gl.draw('marks', pm);
   }
 }
 async function enter() {
   const init = { requiredFeatures: ['local'], optionalFeatures: ['hand-tracking'] };
   session = await navigator.xr.requestSession('immersive-ar', init);
   try {
-    gl ||= new S.GL(document.createElement('canvas')); await gl.g.makeXRCompatible?.();
+    gl ||= new S.GL(document.createElement('canvas')); await gl.g.makeXRCompatible?.(); eye ||= new S.Eye(gl);
     layer = new XRWebGLLayer(session, gl.g, { antialias: true, alpha: true }); await session.updateRenderState({ baseLayer: layer, depthNear: 0.05, depthFar: 20 });
     space = await session.requestReferenceSpace('local');
     const r = session.supportedFrameRates; if (r?.length) session.updateTargetFrameRate?.([...r].filter(x => x <= 90).sort((a, b) => b - a)[0] || r[0]).catch(() => { });
     session.addEventListener('select', onSelect);
-    session.addEventListener('end', () => { session = null; cube = null; panel = null; hist.length = 0; touch = null; iso = null; if (lost) { lost = false; closeCam(); note(HELP.Ferma); } ui(); });
-    ac ||= new AudioContext(); ac.resume?.(); dirty = true; busy = 0; startAt = performance.now(); session.requestAnimationFrame(draw);
+    session.addEventListener('end', () => { session = null; cube = null; panel = null; hist.length = 0; touch = null; iso = null; log(`In AR: telecamera ${stats.cam}/s (${stats.via || 'nessuna immagine'}), letture ${stats.hz}/s, calcolo ${Math.round(stats.ms)} ms, ritardo ${Math.round(stats.loop)} ms, riaperture ${stats.again}`); if (lost) { lost = false; closeCam(); note(HELP.Ferma); } ui(); });
+    ac ||= new AudioContext(); ac.resume?.(); dirty = true; broken.clear(); for (const d of dets) d.job = null; grabbed = frameNo; stats.again = 0; startAt = performance.now(); session.requestAnimationFrame(draw);
   } catch (e) { session?.end().catch(() => { }); throw e; }
 }
 

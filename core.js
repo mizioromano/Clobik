@@ -173,15 +173,17 @@ function classify(samples, pairs = []) {
 // ---- riconoscimento della griglia 3x3 ----
 let buf = null;
 // Restituisce fino a 3 facce visibili, dalla più sicura. minSide: lato minimo in pixel di una casella.
-function detect(img, w, h, minSide = 6, info) {
+// edges: img è già sfocata e porta i bordi nel canale alfa (li calcola la scheda grafica, vedi scene.js)
+function detect(img, w, h, minSide = 6, info, edges = false) {
   const N = w * h;
-  if (!buf || buf.N !== N) buf = { N, s: new Uint8Array(N * 3), t: new Uint8Array(N * 3), g: new Uint8Array(N), st: new Int32Array(N), lab: [0, 1, 2, 3].map(() => new Int16Array(N)) };
-  const { g, st, s, t: tmp } = buf;
+  if (!buf || buf.N < N) buf = { N, s: new Uint8Array(N * 3), t: new Uint8Array(N * 3), g: new Uint8Array(N), lab: [0, 1, 2, 3].map(() => new Int32Array(N)), root: [] };
+  const { g, s, t: tmp } = buf, hist = new Int32Array(256);
+  if (edges) { for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (!x || !y || x === w - 1 || y === h - 1) g[i] = 255; else hist[g[i] = Math.min(254, img[i * 4 + 3])]++; } else {
   // leggera sfocatura 1-2-1: toglie il rumore della telecamera e conserva le fessure sottili
   const W3 = 3 * w, E = N * 3;
   for (let y = 0, i = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k += 4) { const l = x ? k - 4 : k, r = x < w - 1 ? k + 4 : k; tmp[i++] = (img[l] + 2 * img[k] + img[r] + 2) >> 2; tmp[i++] = (img[l + 1] + 2 * img[k + 1] + img[r + 1] + 2) >> 2; tmp[i++] = (img[l + 2] + 2 * img[k + 2] + img[r + 2] + 2) >> 2; }
   for (let i = 0; i < E; i++) s[i] = (tmp[i < W3 ? i : i - W3] + 2 * tmp[i] + tmp[i >= E - W3 ? i : i + W3] + 2) >> 2;
-  g.fill(255); const hist = new Int32Array(256);
+  g.fill(255);
   for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1, a = i * 3; x < w - 1; x++, i++) {
     let m = 0;
     for (const e3 = a + 3; a < e3; a++) { // bordi e linee scure sottili
@@ -191,23 +193,31 @@ function detect(img, w, h, minSide = 6, info) {
     }
     if (m > 254) m = 254; g[i] = m; hist[m]++;
   }
+  }
   // soglie proporzionate al rumore dell'immagine
   let med = 0, acc = 0; while (acc < N * 0.5 && med < 255) acc += hist[med++];
   const base = Math.max(2.5, Math.min(12, med)), S = Math.min(w, h), amin = minSide ** 2, amax = (S * 0.33) ** 2, comps = [], blobs = [];
   [1.2, 2, 3.4, 6].forEach((k, layer) => {
-    const t = Math.max(2.5 + layer * 3, base * k), L = buf.lab[layer].fill(0), mine = blobs[layer] = [null];
-    for (let q = 0; q < N; q++) {
-      if (L[q] || g[q] >= t) continue;
-      const id = mine.length > 32000 ? 32000 : mine.length; let n = 0, top = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; st[top++] = q; L[q] = id;
-      while (top) {
-        const i = st[--top], x = i % w, y = (i - x) / w;
-        n++; sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y;
-        if (!L[i + 1] && g[i + 1] < t) { L[i + 1] = id; st[top++] = i + 1; }
-        if (!L[i - 1] && g[i - 1] < t) { L[i - 1] = id; st[top++] = i - 1; }
-        if (!L[i + w] && g[i + w] < t) { L[i + w] = id; st[top++] = i + w; }
-        if (!L[i - w] && g[i - w] < t) { L[i - w] = id; st[top++] = i - w; }
+    // zone lisce per righe: ogni tratto orizzontale si unisce a quelli che tocca nella riga sopra; momenti in forma chiusa
+    const t = Math.max(2.5 + layer * 3, base * k), L = buf.lab[layer], mine = blobs[layer] = [0], up = buf.root[layer] = [0], X0 = [0], X1 = [0], X = [0], Y = [0], XX = [0], YY = [0], XY = [0];
+    const find = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+    L.fill(0, 0, N); let p0 = 1, p1 = 1;
+    for (let y = 1; y < h - 1; y++) {
+      const o = y * w, s0 = up.length; let p = p0;
+      for (let x = 1; x < w - 1; x++) {
+        if (g[o + x] >= t) continue;
+        const a = x; while (g[o + ++x] < t); // il bordo dell'immagine vale 255: si ferma sempre
+        const id = up.length, n = x - a, z = x - 1, sx = (a + z) * n / 2; up.push(id); X0.push(a); X1.push(z); mine.push(n); X.push(sx); Y.push(y * n); YY.push(y * y * n); XY.push(y * sx); XX.push((z * (z + 1) * (2 * z + 1) - (a - 1) * a * (2 * a - 1)) / 6);
+        for (let q = o + a; q < o + x; q++) L[q] = id;
+        while (p < p1 && X1[p] < a) p++;
+        for (let q = p; q < p1 && X0[q] <= z; q++) { const A = find(q), B = find(id); if (A < B) up[B] = A; else up[A] = B; }
       }
-      if (id < 32000) mine.push(n);
+      p0 = s0; p1 = up.length;
+    }
+    for (let i = up.length - 1; i > 0; i--) { const r = up[i]; if (r !== i) { mine[r] += mine[i]; X[r] += X[i]; Y[r] += Y[i]; XX[r] += XX[i]; YY[r] += YY[i]; XY[r] += XY[i]; } }
+    for (let i = 1; i < up.length; i++) up[i] = up[up[i]];
+    for (let id = 1; id < up.length; id++) {
+      if (up[id] !== id) continue; const n = mine[id], sx = X[id], sy = Y[id], xx = XX[id], yy = YY[id], xy = XY[id];
       if (n < amin || n > amax) continue;
       const cx = sx / n, cy = sy / n, a = xx / n - cx * cx, b = xy / n - cx * cy, c = yy / n - cy * cy, det = a * c - b * b, tr = a + c;
       if (det <= 0) continue;
@@ -300,7 +310,7 @@ function sample(best, img, w, h, blobs) {
       const [x, y] = project(H, c + a * 0.085, r + b * 0.085), X = Math.round(x), Y = Math.round(y);
       if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
       const j = Y * w + X, i = j * 4; for (let q = 0; q < 3; q++) ch[q].push(img[i + q]);
-      blobs.forEach((_, l) => { const id = buf.lab[l][j]; if (id) count[l].set(id, (count[l].get(id) || 0) + 1); });
+      blobs.forEach((_, l) => { const id = buf.root[l][buf.lab[l][j]]; if (id) count[l].set(id, (count[l].get(id) || 0) + 1); });
     }
     if (ch[0].length < 20) return null;
     rgb.push(ch.map(l => l.sort((p, q) => p - q)[l.length >> 1])); ok.push(best.cells.includes(rgb.length - 1));

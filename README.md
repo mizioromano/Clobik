@@ -7,7 +7,7 @@ Si apre dal browser del Quest, in HTTPS. Il permesso «Headset cameras» si dà 
 ## Come funziona
 
 - `xr.js`: sessione WebXR, telecamera, pannello, mani e controller.
-- `detector-worker.js` e `core.js`: trovano le facce nel fotogramma e la posa del cubo, fuori dal ciclo grafico.
+- `detector-worker.js` e `core.js`: trovano le facce e la posa del cubo, in due worker fuori dal ciclo grafico. La scheda grafica (`Eye` in `scene.js`) ritaglia la zona del cubo, la sfoca e calcola i bordi.
 - `guide.js`: raccoglie le sei facce, segue le mosse, corregge quelle sbagliate.
 - `solver-worker.js`: soluzione in due fasi con [cubejs](https://github.com/ldez/cubejs) (MIT, `cube.js` e `solve.js`).
 - `scene.js`: disegno WebGL. `render.js`: cubo animato della pagina iniziale.

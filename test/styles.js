@@ -1,7 +1,7 @@
 // Cubi realistici: con e senza adesivi, riflessi, sfumature, sfocatura, rumore, poca luce. Quante facce lette e quante sbagliate.
 const {chromium}=require('playwright');const p=require('path'),fs=require('fs');
 (async()=>{const b=await chromium.launch();const pg=await b.newPage();for(const f of['core.js','render.js'])await pg.addScriptTag({path:p.join(__dirname,'..',f)});
-const r=await pg.evaluate(()=>{const C=Cubo,G=Disegno;let sd=11;const R=()=>(sd=(sd*16807)%2147483647)/2147483647;
+const r=await pg.evaluate(SIZE=>{const C=Cubo,G=Disegno;let sd=11;const R=()=>(sd=(sd*16807)%2147483647)/2147483647;
  const pal={U:[215,215,210],R:[170,25,40],F:[25,145,80],D:[222,200,40],L:[230,100,40],B:[30,80,160]};
  const styles={adesivi:{s:.42,r:.08,gap:[12,12,14]},adesiviBianco:{s:.41,r:.08,gap:[205,205,200]},senza:{s:.475,r:.13,gap:null},senzaLucido:{s:.475,r:.13,gap:null,shine:1},buio:{s:.475,r:.13,gap:null,dim:.4,noise:20,shine:.4},sfocato:{s:.475,r:.13,gap:null,blur:1.6,noise:12},adesiviDifficile:{s:.42,r:.08,gap:[12,12,14],shine:1,blur:1.2,noise:16,dim:.6}};
  const cv=document.createElement('canvas');cv.width=cv.height=400;const g=cv.getContext('2d',{willReadFrequently:true});const out={},img=[];
@@ -20,7 +20,7 @@ const r=await pg.evaluate(()=>{const C=Cubo,G=Disegno;let sd=11;const R=()=>(sd=
   g.filter='none';const d=g.getImageData(0,0,400,400),N=s.noise||8;for(let i=0;i<d.data.length;i++)if(i%4<3)d.data[i]+=(R()+R()-1)*N*1.6;
   const m={};for(const q in pal)m[q]=C.lab(pal[q].map(v=>Math.min(255,v*dim*.8)));
   const vis=[...C.FACES].filter(q=>C.dot(C.norm(C.add(eye,C.mul(C.FR[q].n,1.5),-1)),C.FR[q].n)>.42).length;o.vis+=vis;
-  const fs=C.detect(d.data,400,400,5);if(!fs.length)o.vuoti++;for(const q of fs){const l=q.rgb.map(c=>C.nearest(C.lab(c),m)),a=C.match(st,l,q.ok);a.miss>2?o.sbagl++:q.n===9?o.ok++:o.parz++}
-  if(n<1){g.putImageData(d,0,0);g.strokeStyle='#f0f';g.lineWidth=2;for(const q of fs){g.beginPath();q.quad.forEach(v=>g.lineTo(...v));g.closePath();g.stroke()}img.push(cv.toDataURL())}}}
- return{out,img}});
+  const q2=SIZE,s2=document.createElement('canvas');s2.width=s2.height=q2;const k2=s2.getContext('2d',{willReadFrequently:true});g.putImageData(d,0,0);k2.imageSmoothingQuality='medium';k2.drawImage(cv,0,0,q2,q2);const fs=C.detect(k2.getImageData(0,0,q2,q2).data,q2,q2,5);if(!fs.length)o.vuoti++;for(const q of fs){const l=q.rgb.map(c=>C.nearest(C.lab(c),m)),a=C.match(st,l,q.ok);a.miss>2?o.sbagl++:q.n===9?o.ok++:o.parz++}
+  if(n<1){g.putImageData(d,0,0);g.strokeStyle='#f0f';g.lineWidth=2;for(const q of fs){g.beginPath();q.quad.forEach(v=>g.lineTo(v[0]*400/SIZE,v[1]*400/SIZE));g.closePath();g.stroke()}img.push(cv.toDataURL())}}}
+ return{out,img}},+(process.env.LATO||400));
 r.img.forEach((x,i)=>fs.writeFileSync('/tmp/c'+i+'.png',Buffer.from(x.split(',')[1],'base64')));console.table(r.out);await b.close()})();

@@ -52,7 +52,7 @@ function cube(m, state, layer) {
 class GL {
   constructor(canvas) {
     const g = this.g = canvas.getContext('webgl2', { xrCompatible: true, alpha: true, antialias: false });
-    const prog = (v, f) => { const p = g.createProgram(); for (const [t, s] of [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]]) { const h = g.createShader(t); g.shaderSource(h, '#version 300 es\nprecision highp float;' + s); g.compileShader(h); if (!g.getShaderParameter(h, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(h)); g.attachShader(p, h); } g.linkProgram(p); return p; };
+    const prog = this.prog = (v, f) => { const p = g.createProgram(); for (const [t, s] of [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]]) { const h = g.createShader(t); g.shaderSource(h, '#version 300 es\nprecision highp float;' + s); g.compileShader(h); if (!g.getShaderParameter(h, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(h)); g.attachShader(p, h); } g.linkProgram(p); return p; };
     this.p = prog('layout(location=0) in vec3 a;layout(location=1) in vec3 c;uniform mat4 m;out vec3 k;void main(){k=c;gl_Position=m*vec4(a,1.);}', 'in vec3 k;out vec4 o;void main(){o=vec4(k,1.);}');
     this.pt = prog('uniform mat4 m;uniform vec2 s;out vec2 u;void main(){u=vec2(gl_VertexID&1,gl_VertexID>>1);gl_Position=m*vec4((u-.5)*s*vec2(1.,-1.),0.,1.);}', 'in vec2 u;uniform sampler2D t;out vec4 o;void main(){o=texture(t,u);if(o.a<.01)discard;}');
     this.um = g.getUniformLocation(this.p, 'm'); this.tm = g.getUniformLocation(this.pt, 'm'); this.ts = g.getUniformLocation(this.pt, 's');
@@ -68,5 +68,43 @@ class GL {
   setPanel(canvas) { const g = this.g; g.bindTexture(g.TEXTURE_2D, this.tex); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, canvas); g.generateMipmap(g.TEXTURE_2D); }
   drawPanel(mvp, w, h) { const g = this.g; g.useProgram(this.pt); g.uniformMatrix4fv(this.tm, false, mvp); g.uniform2f(this.ts, w, h); g.bindVertexArray(this.empty); g.bindTexture(g.TEXTURE_2D, this.tex); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); g.disable(g.BLEND); }
 }
-root.Scena = { M, Mesh, GL, box, arrows, outline, cube, PINK, WHITE };
+// ---- telecamera sulla scheda grafica ----
+// Il fotogramma resta una texture: l'anteprima la disegna subito, e solo la zona del cubo, rimpicciolita, torna alla CPU senza fermare il disegno.
+const FULL = 'uniform vec4 r;out vec2 u;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1);u=r.xy+p*r.zw;gl_Position=vec4(p*2.-1.,0.,1.);}';
+class Eye {
+  constructor(gl) {
+    this.gl = gl; const g = gl.g, tex = () => { const t = g.createTexture(); g.bindTexture(g.TEXTURE_2D, t); for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v); return t; };
+    this.cam = tex(); this.W = this.H = 0; this.free = [];
+    const head = 'in vec2 u;uniform sampler2D t;uniform vec2 d;out vec4 o;';
+    // d: un quarto del passo di uscita (rimpicciolire), mezzo pixel (sfocatura 1-2-1), un pixel (bordi)
+    const four = head + 'void main(){o=.25*(texture(t,u+d)+texture(t,u-d)+texture(t,u+vec2(d.x,-d.y))+texture(t,u+vec2(-d.x,d.y)));}';
+    const edge = head + `void main(){vec3 c=texture(t,u).rgb,a=texture(t,u+vec2(d.x,0.)).rgb,b=texture(t,u-vec2(d.x,0.)).rgb,e=texture(t,u+vec2(0.,d.y)).rgb,f=texture(t,u-vec2(0.,d.y)).rgb;
+      vec3 m=max(max(abs(a-b),abs(e-f)),max(abs(2.*c-a-b),abs(2.*c-e-f)));o=vec4(c,min(max(m.r,max(m.g,m.b)),254./255.));}`;
+    this.steps = [four, four, edge].map(f => { const p = gl.prog(FULL, f); return { p, r: g.getUniformLocation(p, 'r'), d: g.getUniformLocation(p, 'd') }; });
+    this.out = [0, 1, 2].map(() => ({ t: tex(), f: g.createFramebuffer(), w: 0, h: 0 }));
+    this.show = gl.prog('uniform mat4 m;uniform vec2 s;out vec2 u;void main(){u=vec2(gl_VertexID&1,gl_VertexID>>1);gl_Position=m*vec4((u-.5)*s*vec2(1.,-1.),0.,1.);}', 'in vec2 u;uniform sampler2D t;out vec4 o;void main(){o=vec4(texture(t,u).rgb,1.);}');
+    this.sm = g.getUniformLocation(this.show, 'm'); this.ss = g.getUniformLocation(this.show, 's');
+  }
+  load(src, W, H) { const g = this.gl.g; g.bindTexture(g.TEXTURE_2D, this.cam); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, src); this.W = W; this.H = H; }
+  // avvia la lettura della zona {x,y,w,h} in w0 x h0 pixel: rgb sfocato, bordi nell'alfa
+  grab({ x, y, w, h }, w0, h0) {
+    const g = this.gl.g; g.disable(g.DEPTH_TEST); g.disable(g.BLEND); g.bindVertexArray(this.gl.empty); g.viewport(0, 0, w0, h0); g.activeTexture(g.TEXTURE0);
+    this.steps.forEach((s, i) => {
+      const o = this.out[i]; g.bindFramebuffer(g.FRAMEBUFFER, o.f);
+      if (o.w !== w0 || o.h !== h0) { o.w = w0; o.h = h0; g.bindTexture(g.TEXTURE_2D, o.t); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, w0, h0, 0, g.RGBA, g.UNSIGNED_BYTE, null); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, o.t, 0); }
+      g.bindTexture(g.TEXTURE_2D, i ? this.out[i - 1].t : this.cam); g.useProgram(s.p);
+      if (i) { const k = i === 1 ? 0.5 : 1; g.uniform4f(s.r, 0, 0, 1, 1); g.uniform2f(s.d, k / w0, k / h0); } else { g.uniform4f(s.r, x / this.W, y / this.H, w / this.W, h / this.H); g.uniform2f(s.d, w / w0 / 4 / this.W, h / h0 / 4 / this.H); }
+      g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+    });
+    const b = this.free.pop() || g.createBuffer(); g.bindBuffer(g.PIXEL_PACK_BUFFER, b); g.bufferData(g.PIXEL_PACK_BUFFER, w0 * h0 * 4, g.STREAM_READ); g.readPixels(0, 0, w0, h0, g.RGBA, g.UNSIGNED_BYTE, 0); g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
+    const sync = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0); g.flush(); return { b, sync, n: w0 * h0 * 4 };
+  }
+  // pixel pronti, oppure null se la scheda grafica sta ancora lavorando
+  take(j) {
+    const g = this.gl.g, s = g.clientWaitSync(j.sync, 0, 0); if (s === g.TIMEOUT_EXPIRED) return null;
+    const px = new Uint8Array(j.n); g.bindBuffer(g.PIXEL_PACK_BUFFER, j.b); g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, px); g.bindBuffer(g.PIXEL_PACK_BUFFER, null); g.deleteSync(j.sync); this.free.push(j.b); return px;
+  }
+  draw(mvp, w, h) { const g = this.gl.g; g.useProgram(this.show); g.uniformMatrix4fv(this.sm, false, mvp); g.uniform2f(this.ss, w, h); g.bindVertexArray(this.gl.empty); g.bindTexture(g.TEXTURE_2D, this.cam); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); }
+}
+root.Scena = { M, Mesh, GL, Eye, box, arrows, outline, cube, PINK, WHITE };
 })(typeof self !== 'undefined' ? self : globalThis);
