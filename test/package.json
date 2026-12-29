@@ -1,0 +1,1 @@
+{ "private": true, "scripts": { "test": "node core.test.js && node stress.js && node xr.e2e.js" }, "devDependencies": { "cubejs": "1.3.2", "iwer": "2.10.0", "playwright": "*" } }
