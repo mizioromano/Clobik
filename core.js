@@ -173,114 +173,147 @@ function classify(samples, pairs = []) {
 // ---- riconoscimento della griglia 3x3 ----
 let buf = null;
 // Restituisce fino a 3 facce visibili, dalla più sicura. minSide: lato minimo in pixel di una casella.
-function detect(img, w, h, minSide = 6) {
+function detect(img, w, h, minSide = 6, info) {
   const N = w * h;
-  if (!buf || buf.N !== N) buf = { N, g: new Uint8Array(N), lab: new Int32Array(N), st: new Int32Array(N) };
-  const { g, st } = buf;
-  g.fill(255);
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-    const i = y * w + x, a = i * 4; let m = 0;
-    for (let c = 0; c < 3; c++) {
-      const p = img[a + c], r = img[a + 4 + c], l = img[a - 4 + c], d = img[a + 4 * w + c], u = img[a - 4 * w + c];
-      m = Math.max(m, Math.abs(r - l), Math.abs(d - u), Math.abs(p - r) * 1.4, Math.abs(p - d) * 1.4);
+  if (!buf || buf.N !== N) buf = { N, s: new Uint8Array(N * 3), t: new Uint8Array(N * 3), g: new Uint8Array(N), st: new Int32Array(N), lab: [0, 1, 2, 3].map(() => new Int16Array(N)) };
+  const { g, st, s, t: tmp } = buf;
+  // leggera sfocatura 1-2-1: toglie il rumore della telecamera e conserva le fessure sottili
+  const W3 = 3 * w, E = N * 3;
+  for (let y = 0, i = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k += 4) { const l = x ? k - 4 : k, r = x < w - 1 ? k + 4 : k; tmp[i++] = (img[l] + 2 * img[k] + img[r] + 2) >> 2; tmp[i++] = (img[l + 1] + 2 * img[k + 1] + img[r + 1] + 2) >> 2; tmp[i++] = (img[l + 2] + 2 * img[k + 2] + img[r + 2] + 2) >> 2; }
+  for (let i = 0; i < E; i++) s[i] = (tmp[i < W3 ? i : i - W3] + 2 * tmp[i] + tmp[i >= E - W3 ? i : i + W3] + 2) >> 2;
+  g.fill(255); const hist = new Int32Array(256);
+  for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1, a = i * 3; x < w - 1; x++, i++) {
+    let m = 0;
+    for (const e3 = a + 3; a < e3; a++) { // bordi e linee scure sottili
+      const p = 2 * s[a], r = s[a + 3], l = s[a - 3], d = s[a + W3], u = s[a - W3]; let e = r - l;
+      if (e < 0) e = -e; if (e > m) m = e; e = d - u; if (e < 0) e = -e; if (e > m) m = e;
+      e = p - r - l; if (e < 0) e = -e; if (e > m) m = e; e = p - d - u; if (e < 0) e = -e; if (e > m) m = e;
     }
-    g[i] = m > 254 ? 254 : m;
+    if (m > 254) m = 254; g[i] = m; hist[m]++;
   }
-  const S = Math.min(w, h), amin = minSide ** 2, amax = (S * 0.33) ** 2, comps = [];
-  for (const t of [12, 22, 38]) {
-    const seen = buf.lab.fill(0);
-    for (let s = 0; s < N; s++) {
-      if (seen[s] || g[s] >= t) continue;
-      let n = 0, top = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; st[top++] = s; seen[s] = 1;
+  // soglie proporzionate al rumore dell'immagine
+  let med = 0, acc = 0; while (acc < N * 0.5 && med < 255) acc += hist[med++];
+  const base = Math.max(2.5, Math.min(12, med)), S = Math.min(w, h), amin = minSide ** 2, amax = (S * 0.33) ** 2, comps = [], blobs = [];
+  [1.2, 2, 3.4, 6].forEach((k, layer) => {
+    const t = Math.max(2.5 + layer * 3, base * k), L = buf.lab[layer].fill(0), mine = blobs[layer] = [null];
+    for (let q = 0; q < N; q++) {
+      if (L[q] || g[q] >= t) continue;
+      const id = mine.length > 32000 ? 32000 : mine.length; let n = 0, top = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; st[top++] = q; L[q] = id;
       while (top) {
         const i = st[--top], x = i % w, y = (i - x) / w;
         n++; sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y;
-        if (!seen[i + 1] && g[i + 1] < t) { seen[i + 1] = 1; st[top++] = i + 1; }
-        if (!seen[i - 1] && g[i - 1] < t) { seen[i - 1] = 1; st[top++] = i - 1; }
-        if (!seen[i + w] && g[i + w] < t) { seen[i + w] = 1; st[top++] = i + w; }
-        if (!seen[i - w] && g[i - w] < t) { seen[i - w] = 1; st[top++] = i - w; }
+        if (!L[i + 1] && g[i + 1] < t) { L[i + 1] = id; st[top++] = i + 1; }
+        if (!L[i - 1] && g[i - 1] < t) { L[i - 1] = id; st[top++] = i - 1; }
+        if (!L[i + w] && g[i + w] < t) { L[i + w] = id; st[top++] = i + w; }
+        if (!L[i - w] && g[i - w] < t) { L[i - w] = id; st[top++] = i - w; }
       }
+      if (id < 32000) mine.push(n);
       if (n < amin || n > amax) continue;
-      const cx = sx / n, cy = sy / n, a = xx / n - cx * cx, b = xy / n - cx * cy, c = yy / n - cy * cy;
-      const det = a * c - b * b, tr = a + c;
+      const cx = sx / n, cy = sy / n, a = xx / n - cx * cx, b = xy / n - cx * cy, c = yy / n - cy * cy, det = a * c - b * b, tr = a + c;
       if (det <= 0) continue;
       const fill = n / (12 * Math.sqrt(det)), e = Math.sqrt(Math.max(0, tr * tr / 4 - det)), ratio = (tr / 2 + e) / (tr / 2 - e);
-      if (fill < 0.82 || fill > 1.13 || ratio > 9) continue;
-      const dup = comps.find(q => Math.hypot(q.x - cx, q.y - cy) < Math.sqrt(n) * 0.3);
+      if (fill < 0.8 || fill > 1.14 || ratio > 14) continue;
+      const dup = comps.find(z => Math.hypot(z.x - cx, z.y - cy) < Math.sqrt(Math.min(n, z.n)) * 0.25 && n < z.n * 2 && n > z.n / 2);
       if (dup) { if (Math.abs(fill - 1) < Math.abs(dup.fill - 1)) Object.assign(dup, { x: cx, y: cy, n, a, b, c, fill }); continue; }
       comps.push({ x: cx, y: cy, n, a, b, c, fill });
     }
-  }
-  let cs = comps.length > 110 ? comps.sort((p, q) => q.n - p.n).slice(0, 110) : comps;
-  // fra tutte le griglie possibili sceglie il gruppo di griglie disgiunte che spiega meglio l'immagine:
+  });
+  const cs = comps.length > 130 ? comps.sort((p, q) => q.n - p.n).slice(0, 130) : comps;
+  if (info) info.blobs = cs.map(c => [c.x, c.y]);
+  const win = lattices(cs, S).map(b => sample(b, img, w, h, blobs)).filter(Boolean).sort((a, b) => b.val - a.val).slice(0, 30); let best = { v: 0, set: [] };
+  // fra tutte le griglie possibili sceglie il gruppo di griglie che non si sovrappongono e spiega meglio l'immagine:
   // così una griglia a cavallo di due facce perde contro le due facce vere
-  const win = lattices(cs, S); let best = { v: 0, set: [] };
-  const go = (from, set, used, v) => {
-    if (v > best.v) best = { v, set };
-    if (set.length < 3) for (let i = from; i < win.length; i++) if (!win[i].ids.some(q => used.has(q))) go(i + 1, [...set, win[i]], new Set([...used, ...win[i].ids]), v + win[i].val);
-  };
-  go(0, [], new Set(), 0);
-  return best.set.map(b => sample(b, img, w, h)).filter(Boolean).sort((a, b) => b.n - a.n);
+  const clash = win.map(a => win.map(b => a.mid.some(p => b.inside(p)) || b.mid.some(p => a.inside(p))));
+  const go = (from, set, v) => { if (v > best.v) best = { v, set }; if (set.length < 3) for (let i = from; i < win.length; i++) if (!set.some(j => clash[i][j])) go(i + 1, [...set, i], v + win[i].val); };
+  go(0, [], 0);
+  return best.set.map(i => { const { quad, rgb, ok, n, pts, H, rms, pen, sf, sh } = win[i]; return { quad, rgb, ok, n, pts, H, rms, pen, sf, sh }; }).sort((a, b) => b.n - a.n);
 }
-// griglie 3x3 fra le macchie trovate, le migliori prima
+// griglie 3x3 fra le macchie trovate, le migliori prima. Due o più caselle vicine dello stesso colore possono formare una macchia sola.
 function lattices(cs, S) {
   const all = new Map(); cs.forEach((q, i) => { q.id = i; });
   for (const o of cs) {
-    const nb = cs.filter(q => q !== o && q.n < o.n * 2.4 && q.n > o.n / 2.4)
-      .map(q => ({ x: q.x - o.x, y: q.y - o.y, d: Math.hypot(q.x - o.x, q.y - o.y) }))
-      .filter(q => q.d < Math.sqrt(o.n) * 3.2).sort((p, q) => p.d - q.d).slice(0, 8);
-    for (let i = 0; i < nb.length; i++) for (let j = 0; j < nb.length; j++) {
-      const A = nb[i], B = nb[j], cr = A.x * B.y - A.y * B.x;
-      if (i === j || cr <= 0) continue;            // orientamento destro: mai specchiato
+    const nb = [];
+    for (const q of cs) {
+      if (q === o || q.n > o.n * 3 || q.n < o.n / 2.4) continue;
+      const x = q.x - o.x, y = q.y - o.y, d = Math.hypot(x, y);
+      if (q.n < o.n * 2.2 && d < Math.sqrt(o.n) * 3.6) nb.push({ x, y, d }, { x: -x, y: -y, d });
+      if (q.n > o.n * 1.6 && d < Math.sqrt(o.n) * 5) nb.push({ x: x / 1.5, y: y / 1.5, d: d / 1.5 }, { x: -x / 1.5, y: -y / 1.5, d: d / 1.5 });
+    }
+    nb.sort((p, q) => p.d - q.d); nb.length = Math.min(nb.length, 20);
+    for (const A of nb) for (const B of nb) {
+      const cr = A.x * B.y - A.y * B.x;
+      if (A === B || cr <= 0) continue;            // orientamento destro: mai specchiato
       if (A.x < 0 || Math.abs(A.y) > A.x * 1.02) continue; // A è la direzione "destra"
-      const fr = o.n / cr;
-      if (fr < 0.3 || fr > 1.05) continue;
+      const fr = o.n / cr; if (fr < 0.28 || fr > 1.08) continue;
       // la forma della casella deve seguire la griglia
-      const k = o.n / cr / 12, ea = (A.x * A.x + B.x * B.x) * k, eb = (A.x * A.y + B.x * B.y) * k, ec = (A.y * A.y + B.y * B.y) * k;
-      if (Math.hypot(ea - o.a, 1.4 * (eb - o.b), ec - o.c) > 0.33 * (ea + ec)) continue;
+      const k = fr / 12, shape = (p, q, z) => { const P = p * p * z.n / (p * q * cr) / 12, Q = q * q * z.n / (p * q * cr) / 12, ea = A.x * A.x * P + B.x * B.x * Q, eb = A.x * A.y * P + B.x * B.y * Q, ec = A.y * A.y * P + B.y * B.y * Q; return Math.hypot(ea - z.a, 1.4 * (eb - z.b), ec - z.c) / (ea + ec); };
+      if (shape(1, 1, o) > 0.3) continue;
       const hit = new Map(); let half = 0;
       for (const q of cs) {
-        if (q.n > o.n * 2.4 || q.n < o.n / 2.4) continue;
-        const dx = q.x - o.x, dy = q.y - o.y, m = (dx * B.y - dy * B.x) / cr, n = (A.x * dy - A.y * dx) / cr, mi = Math.round(m), ni = Math.round(n);
-        if (Math.abs(mi) > 2 || Math.abs(ni) > 2) continue;
-        const e = Math.hypot(m - mi, n - ni); if (Math.abs(m) < 1.8 && Math.abs(n) < 1.8 && Math.abs(Math.abs(m - mi) - 0.5) < 0.12 && Math.abs(Math.abs(n - ni) - 0.5) < 0.12) half++;
-        if (e > 0.13 + 0.07 * Math.max(Math.abs(mi), Math.abs(ni))) continue;
-        // ogni casella deve avere la stessa forma: scarta dita e caselle della faccia accanto
-        const sh = Math.hypot(q.a - o.a, 1.4 * (q.b - o.b), q.c - o.c) / (o.a + o.c); if (sh > 0.38) continue;
-        const kk = mi * 10 + ni; if (!hit.has(kk) || hit.get(kk).e > e) hit.set(kk, { q, e, sh, m: mi, n: ni });
+        const dx = q.x - o.x, dy = q.y - o.y, m = (dx * B.y - dy * B.x) / cr, n = (A.x * dy - A.y * dx) / cr;
+        if (Math.abs(m) > 2.4 || Math.abs(n) > 2.4) continue;
+        const rel = q.n / o.n;
+        if (rel > 0.45 && rel < 1.7 && Math.abs(m) < 1.8 && Math.abs(n) < 1.8 && Math.abs(Math.abs(m - Math.round(m)) - 0.5) < 0.12 && Math.abs(Math.abs(n - Math.round(n)) - 0.5) < 0.12) half++;
+        for (let p = 1; p < 4; p++) for (let r = 1; r < 4; r++) { // blocco di p x r caselle
+          if (p * r > 6 || rel < p * r * 0.42 || rel > p * r * 2.1) continue;
+          const m0 = m - (p - 1) / 2, n0 = n - (r - 1) / 2, mi = Math.round(m0), ni = Math.round(n0), e = Math.hypot(m0 - mi, n0 - ni);
+          if (e > 0.13 + 0.07 * Math.max(Math.abs(m), Math.abs(n))) continue;
+          const sh = shape(p, r, q); if (sh > 0.36) continue;
+          for (let i = 0; i < p; i++) for (let j = 0; j < r; j++) { const kk = (mi + i) * 10 + ni + j, c = e + sh + (p * r - 1) * 0.05, z = hit.get(kk); if (!z || z.cost > c) hit.set(kk, { q, e, sh, cost: c, m: mi + i, n: ni + j, cm: m, cn: n, block: [mi, ni, p, r] }); }
+        }
       }
-      if (hit.size < 6 || half > 1) continue; // half: griglia diagonale, non quella vera
+      if (hit.size < 5 || half > 1) continue; // half: griglia diagonale, non quella vera
+      const list = [...hit.values()];
       for (let m0 = -2; m0 <= 0; m0++) for (let n0 = -2; n0 <= 0; n0++) {
-        const c = [...hit.values()].filter(z => z.m >= m0 && z.m < m0 + 3 && z.n >= n0 && z.n < n0 + 3);
-        if (c.length < 6) continue;
-        const score = c.length + Math.min(1, cr / (S * S * 0.04)) - c.reduce((s, z) => s + z.e * 3 + z.sh * 4, 0) / c.length, ids = c.map(z => z.q.id).sort((a, b) => a - b), key2 = ids.join();
-        if (!(all.get(key2)?.score >= score)) all.set(key2, { score, val: [2.5, 5, 7.5, 10][c.length - 6] - (c.length - score), ids, pts: c.map(z => ({ u: z.m - m0 - 1, v: z.n - n0 - 1, x: z.q.x, y: z.q.y, q: z.q })) });
+        const c = list.filter(z => z.block[0] >= m0 && z.block[0] + z.block[2] <= m0 + 3 && z.block[1] >= n0 && z.block[1] + z.block[3] <= n0 + 3);
+        if (c.length < 5 || !c.some(z => z.m === m0) || !c.some(z => z.m === m0 + 2) || !c.some(z => z.n === n0) || !c.some(z => z.n === n0 + 2)) continue;
+        const pen = c.reduce((s, z) => s + z.e * 3 + z.sh * 4, 0) / c.length, key2 = c.map(z => z.q.id * 100 + (z.m - m0) * 10 + z.n - n0).sort((a, b) => a - b).join();
+        if (all.get(key2)?.pen <= pen) continue;
+        const pts = new Map(); for (const z of c) pts.set(z.q.id, { u: z.cm - m0 - 1, v: z.cn - n0 - 1, U: z.block[0] + (z.block[2] - 1) / 2 - m0 - 1, V: z.block[1] + (z.block[3] - 1) / 2 - n0 - 1, q: z.q, p: z.block[2], r: z.block[3] });
+        if (pts.size < 4) continue;
+        all.set(key2, { pen, n: c.length, cells: c.map(z => (z.n - n0) * 3 + z.m - m0), pts: [...pts.values()].map(z => ({ u: z.U, v: z.V, x: z.q.x, y: z.q.y, z })) });
       }
     }
   }
-  return [...all.values()].sort((a, b) => b.score - a.score).slice(0, 36);
+  return [...all.values()].sort((a, b) => b.n - b.pen - a.n + a.pen).slice(0, 60);
 }
-const LIM = [0.6, 0.06];
-function sample(best, img, w, h) {
-  const H = fitH(best.pts);
-  if (!H) return null;
+const LIM = [0.7, 0.06];
+function sample(best, img, w, h, blobs) {
+  const H = fitH(best.pts); if (!H) return null;
   let err = 0; for (const p of best.pts) { const q = project(H, p.u, p.v); err += (q[0] - p.x) ** 2 + (q[1] - p.y) ** 2; }
-  const cell = Math.hypot(H[0], H[3]);
-  if (Math.sqrt(err / best.pts.length) > Math.max(LIM[0], cell * LIM[1])) return null; // una faccia vera è piana
-  const quad = [[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]].map(([u, v]) => project(H, u, v));
-  const rgb = [], ok = [];
+  const cell = Math.min(Math.hypot(H[0], H[3]), Math.hypot(H[1], H[4])), rms = Math.sqrt(err / best.pts.length);
+  if (rms > Math.max(LIM[0], cell * LIM[1])) return null; // una faccia vera è piana
+  // forma e grandezza di ogni casella rispetto a quelle previste dalla prospettiva: a cavallo di uno spigolo non tornano
+  const fit = best.pts.map(({ u, v, z: { q, p, r } }) => {
+    const c = project(H, u, v), a = project(H, u + 0.5, v), a2 = project(H, u - 0.5, v), b = project(H, u, v + 0.5), b2 = project(H, u, v - 0.5), ax = (a[0] - a2[0]) * p, ay = (a[1] - a2[1]) * p, bx = (b[0] - b2[0]) * r, by = (b[1] - b2[1]) * r;
+    const f = q.n / Math.abs(ax * by - ay * bx), k = f / 12, xx = (ax * ax + bx * bx) * k, xy = (ax * ay + bx * by) * k, yy = (ay * ay + by * by) * k; return { f, sh: Math.hypot(xx - q.a, 1.4 * (xy - q.b), yy - q.c) / (xx + yy) };
+  });
+  const mf = fit.reduce((s, x) => s + Math.log(x.f), 0) / fit.length, sf = Math.sqrt(fit.reduce((s, x) => s + (Math.log(x.f) - mf) ** 2, 0) / fit.length), sh = fit.reduce((s, x) => s + x.sh, 0) / fit.length;
+  if (sh > 0.15 || Math.max(Math.abs(H[6]), Math.abs(H[7])) > 0.1) return null;
+  const quad = [[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]].map(([u, v]) => project(H, u, v)), side = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+  if (quad.some((q, i) => side(q, quad[(i + 1) % 4], quad[(i + 2) % 4]) <= 0)) return null;
+  const inside = p => quad.every((q, i) => side(q, quad[(i + 1) % 4], p) > 0), area = Math.abs(H[0] * H[4] - H[1] * H[3]);
+  const rgb = [], ok = [], mid = [], vote = blobs.map(() => []);
   for (let r = -1; r < 2; r++) for (let c = -1; c < 2; c++) {
-    const u = c, v = r, ch = [[], [], []];
+    const ch = [[], [], []], count = blobs.map(() => new Map()); mid.push(project(H, c, r));
     for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) {
-      const [x, y] = project(H, u + a * 0.085, v + b * 0.085), X = Math.round(x), Y = Math.round(y);
+      const [x, y] = project(H, c + a * 0.085, r + b * 0.085), X = Math.round(x), Y = Math.round(y);
       if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
-      const i = (Y * w + X) * 4; for (let q = 0; q < 3; q++) ch[q].push(img[i + q]);
+      const j = Y * w + X, i = j * 4; for (let q = 0; q < 3; q++) ch[q].push(img[i + q]);
+      blobs.forEach((_, l) => { const id = buf.lab[l][j]; if (id) count[l].set(id, (count[l].get(id) || 0) + 1); });
     }
     if (ch[0].length < 20) return null;
-    rgb.push(ch.map(l => l.sort((p, q) => p - q)[l.length >> 1]));
-    ok.push(best.pts.some(p => p.u === u && p.v === v));
+    rgb.push(ch.map(l => l.sort((p, q) => p - q)[l.length >> 1])); ok.push(best.cells.includes(rgb.length - 1));
+    count.forEach((m, l) => { let id = 0, n = 0; for (const [k, v] of m) if (v > n) { n = v; id = k; } vote[l].push(n > ch[0].length * 0.7 ? id : 0); });
   }
-  return { quad, rgb, ok, n: best.pts.length, pts: best.pts.map(({ u, v, x, y }) => ({ u, v, x, y })) };
+  // caselle fuse in macchie irregolari: valgono se la macchia sta tutta dentro la faccia
+  let soft = 0;
+  for (let i = 0; i < 9; i++) if (!ok[i]) for (let l = 0; l < blobs.length; l++) {
+    const id = vote[l][i]; const k = vote[l].filter(v => v === id).length; if (!id || k < 2) continue; const rel = blobs[l][id] / (k * area);
+    if (rel > 0.35 && rel < 1.06) { ok[i] = true; soft++; break; }
+  }
+  const n = ok.filter(Boolean).length; if (n < 6) return null;
+  return { quad, rgb, ok, n, H, rms: rms / cell, pen: best.pen, sf, sh, pts: best.pts.map(({ u, v, x, y }) => ({ u, v, x, y })), mid, inside, val: [2.5, 5, 7.5, 10][n - 6] - best.pen - soft * 0.3 - rms / cell * 4 - Math.max(0, sh - 0.05) * 25 };
 }
 const project = (H, u, v) => { const z = H[6] * u + H[7] * v + 1; return [(H[0] * u + H[1] * v + H[2]) / z, (H[3] * u + H[4] * v + H[5]) / z]; };
 function solveLin(A, b) {

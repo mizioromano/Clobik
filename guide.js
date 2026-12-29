@@ -38,7 +38,7 @@ class Guide {
       if (!hit) this.cand.push(c);
       c.t = now; this.fill(c, h);
       // completa, oppure con una sola casella sempre coperta da un dito: quella si deduce
-      if (c.num.filter(n => n >= 4).length === 9 || (Math.max(...c.num) >= 9 && c.num.filter(n => n >= 5).length === 8 && c.num[4] >= 5)) {
+      if (c.num.filter(n => n >= 4).length === 9 || (Math.max(...c.num) >= 9 && c.num.filter(n => n >= 5).length >= 7 && c.num[4] >= 5)) {
         this.cand = this.cand.filter(q => q !== c); c.seen = 0; c.L = c.rgb.map(p => p && C.lab(p)); this.dirtyShots = true; this.shots.push(c); d.known = true; d.shot = this.shots.length - 1; d.turn = h.k; this.onChange('face'); if (this.shots.length === 6) break;
       }
     }

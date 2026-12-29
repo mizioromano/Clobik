@@ -10,7 +10,7 @@ let cal = { ...CAL0 }; try { const c = JSON.parse(localStorage.getItem('cuboAR-c
 const saveCal = () => { try { localStorage.setItem('cuboAR-cal', JSON.stringify({ yaw: cal.yaw, pitch: cal.pitch })); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=2'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -31,12 +31,14 @@ async function openCam() {
   const cur = () => backs.findIndex(d => d.label === stream.getVideoTracks()[0].label);
   if (backs.length && cur() !== 0) { stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: backs[0].deviceId }, ...size } }); }
   side = cur() > 0 ? 1 : -1;
-  video ||= Object.assign(document.createElement('video'), { muted: true, playsInline: true });
+  // il video sta nella pagina, quasi invisibile: fuori dalla pagina alcuni browser ne fermano i fotogrammi
+  if (!video) { video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, autoplay: true }); video.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none'; document.body.append(video); }
   video.srcObject = stream; await video.play();
 }
 
 // ---- riconoscimento nel worker, un fotogramma alla volta ----
-const det = new Worker('detector-worker.js'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
+const det = new Worker('detector-worker.js?v=2'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
+let lookAt = 0, preview = null, liveAt = 0, faceAt = 0; // anteprima, ultimo fotogramma diverso, ultima faccia trovata
 const stats = { ms: 0, loop: 0, hz: 0, last: 0 };
 function push(now) {
   if (busy && now - busy < 1500) return;
@@ -44,12 +46,14 @@ function push(now) {
   sent = video.currentTime; sentAt = now; busy = now; const id = ++frameId;
   const W = video.videoWidth, H = video.videoHeight;
   let r = roi && now - roiT < 350 ? roi : null;
-  if (!r) r = ++search % 2 ? { x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 520, min: 6 } : { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 560, min: 8 };
-  createImageBitmap(video).then(bmp => { tcap = now; det.postMessage({ bmp, roi: r, id }, [bmp]); }, () => { busy = 0; });
+  if (!r) r = [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 460, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 480, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 560, min: 5 }][++search % 3];
+  createImageBitmap(video).then(bmp => { tcap = now; const look = guide.mode === 'scan' && now - lookAt > 120; if (look) lookAt = now; det.postMessage({ bmp, roi: r, id, look }, [bmp]); }, () => { busy = 0; });
 }
 det.onmessage = ({ data: d }) => {
   if (d.id !== frameId) return;
   busy = 0; const now = performance.now(); stats.ms += (d.ms - stats.ms) * 0.1; stats.loop += (now - tcap - stats.loop) * 0.1; stats.hz += (1000 / Math.max(1, now - stats.last) - stats.hz) * 0.1; stats.last = now;
+  if (d.faces.length) faceAt = now;
+  if (d.preview) { preview?.img.close(); preview = { ...d.preview, faces: d.faces, n: (preview?.n || 0) + 1 }; if (d.preview.changed) liveAt = now; }
   if (session) found(d.faces, now);
 };
 det.onerror = e => { console.error('detector', e.message); };
@@ -78,7 +82,7 @@ function found(faces, now) {
   const W = M.mul(hm, camToHead());
   if (faces.length) {
     const p = faces.flatMap(f => f.quad), x0 = Math.min(...p.map(q => q[0])), x1 = Math.max(...p.map(q => q[0])), y0 = Math.min(...p.map(q => q[1])), y1 = Math.max(...p.map(q => q[1])), s = Math.max(x1 - x0, y1 - y0) * 1.7;
-    roi = { x: (x0 + x1 - s) / 2, y: (y0 + y1 - s) / 2, w: s, h: s, max: 400, min: 5 }; roiT = now;
+    roi = { x: (x0 + x1 - s) / 2, y: (y0 + y1 - s) / 2, w: s, h: s, max: guide.mode === 'scan' ? 400 : 330, min: 5 }; roiT = now;
   }
   const before = guide.canSee, got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
   if (guide.mode === 'scan') {
@@ -107,9 +111,15 @@ let anchor = null, anchorT = 0, panel = null, moving = true, align = false, hove
 function words() {
   const n = guide.shots.length;
   if (align) return ['Allinea il contorno al cubo', 'Pizzica e trascina, poi tocca Salva.'];
+  if (guide.mode === 'scan') {
+    const t = performance.now();
+    if (t - Math.max(liveAt, startAt) > 3000) return ['Telecamera ferma', 'Non arrivano immagini. Esci, ricarica la pagina e consenti le telecamere.'];
+    if (preview && preview.light < 12) return ['Immagine troppo buia', 'Accendi una luce: nel riquadro devi vedere bene il cubo.'];
+    if (!guide.note && !guide.covered && t - Math.max(faceAt, startAt) > 3500) return [n ? `${n} facce lette su 6` : 'Non vedo ancora il cubo', 'Portalo al centro del riquadro, con una faccia verso di te e le dita sui bordi.'];
+  }
   if (guide.mode === 'scan') return [n ? `${n} facce lette su 6` : 'Guarda il cubo', guide.covered ? 'Sposta le dita: una casella è coperta.' : guide.note || (n ? 'Giralo e mostrami le altre, in qualsiasi ordine.' : 'Tienilo davanti a te, a circa 35 cm.')];
   if (guide.mode === 'solving') return ['Calcolo la soluzione…', ''];
-  if (guide.mode === 'done') return ['Cubo risolto!', guide.plan.length ? `Fatto in ${guide.plan.length} mosse.` : 'Era già in ordine.'];
+  if (guide.mode === 'done') return ['Cubo risolto!', guide.plan.length ? `Fatto in ${guide.plan.length} mosse.` : 'Era già in ordine: mescolalo e tocca Nuovo cubo.'];
   const m = guide.move, t = C.turns(m);
   return [`Faccia ${NAME[m[0]]}: ${t === 2 ? 'mezzo giro' : t === 3 ? 'antiorario' : 'orario'}`, guide.note || (performance.now() - anchorT > 1200 ? 'Guarda il cubo per vedere le frecce.' : guide.canSee === false ? 'Mostrami anche un lato, oppure tocca Fatto.' : `Mossa ${guide.idx + 1} di ${guide.plan.length}`)];
 }
@@ -117,16 +127,20 @@ let lastKey = '';
 function paint(gl) {
   const [a, b] = words(), inGuide = guide.mode === 'guide';
   buttons = align ? [['salva', 'Salva'], ['zero', 'Azzera']] : guide.mode === 'done' ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['allinea', 'Allinea'], ['back', 'Indietro'], ['next', 'Fatto']] : guide.mode === 'scan' ? [['allinea', 'Allinea'], ['nuovo', 'Ricomincia']] : [];
-  const key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, align].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
+  const key = [a, b, hover, guide.mode === 'scan' ? preview?.n : 0, guide.mode, guide.shots.length, guide.idx, align].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
   const g = pg, W = pc.width, H = pc.height; g.clearRect(0, 0, W, H);
   g.fillStyle = '#0046ad'; g.beginPath(); g.roundRect(4, 4, W - 8, H - 8, 40); g.fill();
-  const x = inGuide && !align ? 250 : 44, room = W - x - 40; g.textBaseline = 'alphabetic';
+  const scan = guide.mode === 'scan' && !align, x = inGuide && !align ? 250 : scan ? 474 : 44, room = W - x - 40; g.textBaseline = 'alphabetic';
   const fit = (s, px, wt) => { do g.font = `${wt} ${px}px Rubik, sans-serif`; while (g.measureText(s).width > room && (px -= 2) > 20); };
-  g.fillStyle = '#fff'; fit(a, 62, 800); g.fillText(a, x, 92); g.fillStyle = '#cfe0ff'; fit(b, 38, 500); g.fillText(b, x, 152);
+  g.fillStyle = '#fff'; fit(a, 62, 800); g.fillText(a, x, 92); g.fillStyle = '#cfe0ff'; if (scan) { // testo su due righe accanto all'immagine
+    g.font = '500 30px Rubik, sans-serif'; let line = '', y = 134; for (const w of b.split(' ')) { if (g.measureText(line + w).width > room) { g.fillText(line, x, y); y += 36; line = ''; } line += w + ' '; } g.fillText(line, x, y);
+    const X = 32, Y = 32, pw = 420, ph = H - 64; g.fillStyle = '#000'; g.fillRect(X, Y, pw, ph);
+    if (preview) { const k = Math.min(pw / preview.W, ph / preview.H), ox = X + (pw - preview.W * k) / 2, oy = Y + (ph - preview.H * k) / 2; g.drawImage(preview.img, ox, oy, preview.W * k, preview.H * k); g.lineWidth = 5; for (const f of preview.faces) { g.strokeStyle = f.known ? '#fff' : '#ff4fd8'; g.beginPath(); f.quad.forEach(q => g.lineTo(ox + q[0] * k, oy + q[1] * k)); g.closePath(); g.stroke(); } }
+  } else { fit(b, 38, 500); g.fillText(b, x, 152); }
   if (inGuide && !align) { g.fillStyle = '#00296b'; g.beginPath(); g.roundRect(x, 180, room, 16, 8); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.roundRect(x, 180, Math.max(16, room * guide.idx / guide.plan.length), 16, 8); g.fill(); }
-  if (guide.mode === 'scan' && !align) for (let i = 0; i < 6; i++) for (let j = 0; j < 9; j++) { const s = guide.shots[i]; g.fillStyle = s ? s.rgb[j] ? `rgb(${s.rgb[j].map(Math.round)})` : '#000' : '#00296b'; g.fillRect(44 + i * 98 + (j % 3) * 27, 186 + (j / 3 | 0) * 27, 24, 24); }
-  const bw = 190, gap = 14; let bx = W - 40 - buttons.length * bw - (buttons.length - 1) * gap; if (guide.mode === 'scan' && !align) bx = W - 40 - bw;
-  buttons = buttons.map(([id, label], i) => { const col = guide.mode === 'scan' && !align, r = { id, x: col ? bx : bx + i * (bw + gap), y: col ? 178 + i * 92 : 250, w: bw, h: col ? 82 : 100 }; const main = ['next', 'salva'].includes(id) || guide.mode === 'done'; g.fillStyle = hover === id ? '#fff' : main ? '#ff4fd8' : '#00296b'; g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 24); g.fill(); g.fillStyle = hover === id || main ? '#14021a' : '#fff'; g.font = '600 36px Rubik, sans-serif'; g.textAlign = 'center'; g.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 13); g.textAlign = 'left'; return r; });
+  if (scan) for (let i = 0; i < 6; i++) for (let j = 0; j < 9; j++) { const s = guide.shots[i]; g.fillStyle = s ? s.rgb[j] ? `rgb(${s.rgb[j].map(Math.round)})` : '#000' : '#00296b'; g.fillRect(x + i * 84 + (j % 3) * 23, 186 + (j / 3 | 0) * 23, 21, 21); }
+  const bw = scan ? 240 : 190, gap = 14; const bx = W - 40 - buttons.length * bw - (buttons.length - 1) * gap;
+  buttons = buttons.map(([id, label], i) => { const r = { id, x: bx + i * (bw + gap), y: scan ? 276 : 250, w: bw, h: scan ? 82 : 100 }; const main = ['next', 'salva'].includes(id) || guide.mode === 'done'; g.fillStyle = hover === id ? '#fff' : main ? '#ff4fd8' : '#00296b'; g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 24); g.fill(); g.fillStyle = hover === id || main ? '#14021a' : '#fff'; g.font = '600 36px Rubik, sans-serif'; g.textAlign = 'center'; g.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 13); g.textAlign = 'left'; return r; });
   gl.setPanel(pc);
 }
 function press(id) {
@@ -164,7 +178,7 @@ function hands(frame, now) {
 const onSelect = e => { const s = e.inputSource, id = inputs.get(s); if (id) { if (!touch) press(id); } else if (!s.hand && !align && guide.mode === 'guide') press('next'); };
 
 // ---- ciclo AR ----
-let session = null, space = null, gl = null, layer = null;
+let startAt = 0, session = null, space = null, gl = null, layer = null;
 const view = M.inv;
 function draw(t, frame) {
   session.requestAnimationFrame(draw);
@@ -204,7 +218,7 @@ async function enter() {
     session.addEventListener('selectstart', e => { if (align && !inputs.get(e.inputSource)) drag = { s: e.inputSource, p: null }; });
     session.addEventListener('selectend', () => { drag = null; });
     session.addEventListener('end', () => { session = null; cube = null; panel = null; hist.length = 0; drag = touch = null; align = false; ui(); });
-    ac ||= new AudioContext(); ac.resume?.(); dirty = true; busy = 0; session.requestAnimationFrame(draw);
+    ac ||= new AudioContext(); ac.resume?.(); dirty = true; busy = 0; startAt = performance.now(); session.requestAnimationFrame(draw);
   } catch (e) { session?.end().catch(() => { }); throw e; }
 }
 
@@ -226,7 +240,7 @@ $('go').onclick = async () => {
   try { if (supported && (await navigator.permissions.query({ name: 'camera' })).state === 'granted') await openCam(); } catch { }
   document.fonts?.load('800 40px Rubik').then(() => { dirty = true; }, () => { }); ui();
 })();
-self.__cubo = { get align() { return align; }, guide, stats, get cube() { return cube; }, cal, press, get session() { return session; }, get panel() { return panel; }, get roi() { return roi; } };
+self.__cubo = { pc, get align() { return align; }, guide, stats, get cube() { return cube; }, cal, press, get session() { return session; }, get panel() { return panel; }, get roi() { return roi; } };
 
 // cubo animato nella pagina
 const D = self.Disegno, HM = ['R', "U'", 'F', 'L2', 'D', "B'"], VF = { R: ['F', 0], U: ['F', 0], F: ['F', 0], L: ['L', 0], D: ['F', 2], B: ['B', 0] };

@@ -10,7 +10,7 @@ function poly(g, P, cam, pts) { g.beginPath(); pts.forEach((p, i) => { const q =
 const sq = (p, u, v, s) => [add(add(p, u, -s), v, -s), add(add(p, u, s), v, -s), add(add(p, u, s), v, s), add(add(p, u, -s), v, s)];
 
 // layer: {f, ang} strato in rotazione. colors: 54 lettere.
-function cube(g, P, cam, colors, layer, pal = HEX) {
+function cube(g, P, cam, colors, layer, pal = HEX, tinted = false) { // tinted: plastica colorata, senza bordi neri
   const eye = eyeOf(P);
   const drawSet = (set, turn) => {
     const T = p => turn ? rotAbout(p, FR[turn.f].n, turn.ang) : p;
@@ -22,10 +22,10 @@ function cube(g, P, cam, colors, layer, pal = HEX) {
       const c = CELLS[i], p = T(c.p), n = T(c.n), u = T(c.u), v = T(c.v), d = add(eye, p, -1);
       if (dot(d, n) <= 0) continue;
       const sh = 0.72 + 0.28 * Math.max(0, dot(norm(d), n));
-      g.fillStyle = '#0b0b0d'; poly(g, P, cam, sq(p, u, v, 0.505)); g.fill(); 
       const h = pal[colors[i]] || '#555555', col = `rgb(${[1, 3, 5].map(q => Math.round(parseInt(h.slice(q, q + 2), 16) * sh))})`;
+      g.fillStyle = tinted ? `rgb(${[1, 3, 5].map(q => Math.round(parseInt(h.slice(q, q + 2), 16) * sh * 0.4))})` : '#0b0b0d'; poly(g, P, cam, sq(p, u, v, 0.505)); g.fill();
       g.fillStyle = col; g.strokeStyle = col; g.lineJoin = 'round';
-      const z = toCam(P, p)[2]; g.lineWidth = cam.f / z * 0.12; poly(g, P, cam, sq(p, u, v, 0.37)); g.fill(); g.stroke();
+      const z = toCam(P, p)[2]; g.lineWidth = cam.f / z * 0.12; poly(g, P, cam, sq(p, u, v, tinted ? 0.41 : 0.37)); g.fill(); g.stroke();
     }
   };
   const all = CELLS.map((_, i) => i);
