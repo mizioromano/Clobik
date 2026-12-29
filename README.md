@@ -1,6 +1,6 @@
 # Clobik
 
-Web app in realtà mista per Meta Quest 3: riconosce il cubo di Rubik con le telecamere del visore e mostra con frecce le mosse per risolverlo.
+Web app in realtà mista per Meta Quest 3: riconosce il cubo di Rubik con le telecamere del visore e mostra su un cubo virtuale le mosse per risolverlo.
 
 Si apre dal browser del Quest, in HTTPS. Il permesso «Headset cameras» si dà nella pagina, prima di entrare in AR.
 
@@ -12,7 +12,7 @@ Si apre dal browser del Quest, in HTTPS. Il permesso «Headset cameras» si dà 
 - `solver-worker.js`: soluzione in due fasi con [cubejs](https://github.com/ldez/cubejs) (MIT, `cube.js` e `solve.js`).
 - `scene.js`: disegno WebGL. `render.js`: cubo animato della pagina iniziale.
 
-Il browser del Quest non comunica la posizione della telecamera: `CAL0` in `xr.js` contiene valori di partenza e il pulsante **Allinea** li corregge.
+La guida è un cubo virtuale isometrico accanto al pannello, più lontano del cubo vero e girato come lui. Il bordo del pannello è verde quando il cubo è inquadrato bene, giallo con un suggerimento quando non lo è. Il browser del Quest non comunica la posizione della telecamera: `cal` in `xr.js` contiene valori tipici.
 
 ## Prove
 
