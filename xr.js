@@ -9,7 +9,7 @@ const AWAY = 0.24, ABOVE = 0.10, BIG = 0.021; // guida oltre il cubo vero, così
 const cal = { yaw: 0, pitch: 0.19, x: 0.032, y: -0.0125, z: -0.075, lag: 90, f: 868 / 1280 };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=8'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=9'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -23,15 +23,26 @@ const guide = new self.Guide(solve, ev => { dirty = true; turnStart = performanc
 // ---- telecamera ----
 const video = $('cam'); let stream = null, side = -1;
 const fail = name => Object.assign(new Error(name), { name });
-const closeCam = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; camOk = false; };
+// rilascia tutto: finché resta aperto un fotogramma, un lettore o il video, il visore considera la telecamera occupata
+const release = () => { reader?.cancel().catch(() => { }); reader = null; fresh?.close(); fresh = null; video.srcObject = null; stream?.getTracks().forEach(t => t.stop()); stream = null; };
+const closeCam = () => { release(); camOk = false; };
+const wait = ms => new Promise(ok => setTimeout(ok, ms));
+// Apre una telecamera. Il visore la libera con un po' di ritardo: se risulta occupata aspetta e riprova, alla fine senza chiedere una misura.
+async function open(which, size, last = 4) {
+  for (const [i, ms] of [0, 400, 1000, 2000, 3000].entries()) {
+    await wait(ms);
+    try { return await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...which, ...(i < 2 ? size : {}) } }); }
+    catch (e) { if (!['NotReadableError', 'AbortError'].includes(e.name) || i >= last) throw e; log(`Occupata, riprovo (${i + 1}): ${e.message || e.name}`); }
+  }
+}
 let camId = null, reviving = false;
 let camOk = false;                   // vero solo dopo aver visto immagini reali
 // Chiede il permesso quando la pagina è ancora visibile: durante l'AR la finestra del permesso non si può usare.
 async function openCam() {
   if (camOk && stream?.getVideoTracks()[0]?.readyState === 'live') return;
   closeCam();
-  const size = { width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 60 } }, get = v => navigator.mediaDevices.getUserMedia({ audio: false, video: { ...v, ...size } });
-  const wait = ms => new Promise(ok => setTimeout(ok, ms)), label = () => stream?.getVideoTracks()[0]?.label || 'senza nome', num = d => +(d.label.match(/\d+/)?.[0] ?? 0);
+  const size = { width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } }, get = v => open(v, size);
+  const label = () => stream?.getVideoTracks()[0]?.label || 'senza nome', num = d => +(d.label.match(/\d+/)?.[0] ?? 0);
   // Prima richiesta senza "exact": con un vincolo che nessuna telecamera visibile soddisfa, il browser fallisce subito e non mostra la finestra del permesso.
   const ask = get({ facingMode: 'environment' }); let late = false;
   log('Richiesta inviata al browser');
@@ -52,14 +63,15 @@ async function openCam() {
     if (/front/i.test(label())) throw fail('Virtuale');
   }
   if (!list.length) list = [null];
+  const same = list.findIndex(d => d && d.label === label()), backs = list.filter(d => d && back(d)); if (same > 0) list.unshift(...list.splice(same, 1)); // già aperta e adatta: la tiene, senza chiuderla e riaprirla
   // prova una telecamera alla volta e tiene la prima che dà immagini vere, qualunque nome abbia
   let error = null;
   for (const d of list) {
     try {
-      if (d && d.label !== label()) { stream.getTracks().forEach(t => t.stop()); stream = await get({ deviceId: { exact: d.deviceId } }); }
+      if (d && d.label !== label()) { release(); stream = await open({ deviceId: { exact: d.deviceId } }, size, d === list.at(-1) ? 4 : 2); }
       log(`Provo: ${label()}`); video.srcObject = stream; video.hidden = false; video.play().catch(() => { });
       await realFrames(list.length > 1 ? 7000 : 15000);
-      const backs = list.filter(x => x && back(x)); side = backs.length > 1 && backs.indexOf(d) === 1 ? 1 : -1; camOk = true; camId = stream.getVideoTracks()[0].getSettings?.().deviceId || d?.deviceId; pump();
+      side = backs.length > 1 && backs.indexOf(d) === 1 ? 1 : -1; camOk = true; camId = stream.getVideoTracks()[0].getSettings?.().deviceId || d?.deviceId; pump();
       const t = stream.getVideoTracks()[0].getSettings?.() || {}; log(`Immagini in arrivo: ${t.width || video.videoWidth}x${t.height || video.videoHeight}`); return;
     } catch (e) { log(`${d?.label || label()}: ${e.name}`); error = e; }
   }
@@ -93,7 +105,7 @@ async function pump() {
 // la telecamera si è fermata entrando in AR: la riapre, il permesso c'è già
 async function revive() {
   if (reviving) return; reviving = true; stats.again++;
-  try { stream?.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: camId ? { exact: camId } : undefined, width: { ideal: 1280 }, height: { ideal: 960 } } }); video.srcObject = stream; video.play().catch(() => { }); pump(); }
+  try { release(); stream = await open({ deviceId: { exact: camId } }, { width: { ideal: 1280 }, height: { ideal: 960 } }); if (!session) return closeCam(); video.srcObject = stream; video.play().catch(() => { }); pump(); }
   catch (e) { log(`Riapertura: ${e.name}`); }
   setTimeout(() => { reviving = false; }, 2500);
 }
@@ -102,14 +114,14 @@ async function revive() {
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, via: '' }, tally = { t: 0, cam: 0, det: 0 };
 let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let light = 99, liveAt = 0, faceAt = 0, seenFaces = [];
-const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=8'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=9'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
 function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null;
   if (fresh) { src = fresh; W = src.displayWidth; H = src.displayHeight; stats.via = 'diretta'; }
   else if (alive && now - freshAt > 400 && video.readyState >= 2 && video.currentTime !== seenTime) { src = video; seenTime = video.currentTime; W = video.videoWidth; H = video.videoHeight; stats.via = 'video'; }
   if (src) { try { eye.load(src, W, H); frameNo++; frameAt = liveAt = now; tally.cam++; } finally { fresh?.close(); fresh = null; } }
-  else if (now - Math.max(liveAt, startAt) > 1500) revive();
+  else if (camId && now - Math.max(liveAt, startAt) > 2500) revive();
   // 2. pixel pronti -> worker
   for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
   // 3. worker libero -> chiede la zona del cubo nell'ultimo fotogramma
@@ -283,7 +295,7 @@ function draw(t, frame) {
   const now = performance.now(), vp = frame.getViewerPose(space); if (!vp) return; safe('telecamera', () => push(now)); measure(now);
   const o = vp.transform; head = quatM(o.orientation, o.position); hist.push({ t: now, m: head }); if (hist.length > 60) hist.shift();
   // senza immagini l'AR è inutile: torna alla pagina, dove il permesso si può dare
-  if (guide.mode === 'scan' && (now - Math.max(liveAt, startAt) > 9000)) { lost = true; session.end().catch(() => { }); return; }
+  if (guide.mode === 'scan' && (now - Math.max(liveAt, startAt) > 14000 || stats.again > 4)) { lost = true; session.end().catch(() => { }); return; }
   placePanel(now); safe('mani', () => hands(frame, now)); safe('pannello', () => paint(gl));
   const g = gl.g; let big = null;
   if (guide.move) {
@@ -329,7 +341,7 @@ const HELP = {
   Virtuale: 'Il visore mostra al browser solo la telecamera dell’avatar. Segui i passi qui sotto.',
   Nera: 'La telecamera dà solo immagini nere. Attiva la vista della stanza nel visore e riprova, oppure prova a entrare comunque. Se non basta: ' + PERM,
   Ferma: 'La telecamera non invia immagini. Chiudi le altre app che la usano e riprova. Se non basta: ' + PERM,
-  NotReadableError: 'La telecamera è occupata da un’altra app o scheda. Chiudila e riprova.',
+  NotReadableError: 'La telecamera risulta occupata. Chiudi le altre schede con Clobik e le app che usano la telecamera, poi riprova. Se continua, riavvia il visore.',
 };
 function ui() {
   if (camOk) $('steps').hidden = true;
@@ -363,6 +375,8 @@ async function start() {
   try { await enter(); } catch (e) { note(`Sessione AR non avviata (${e?.message || e}). Riprova.`); }
   ui();
 }
+addEventListener('pagehide', () => { if (!session) closeCam(); }); // non lascia la telecamera occupata per la prossima apertura
+addEventListener('pageshow', e => { if (e.persisted) ui(); });
 addEventListener('error', e => { log(`Errore nella pagina: ${e.message}`); $('more').open = true; });
 addEventListener('unhandledrejection', e => { log(`Errore nella pagina: ${e.reason?.message || e.reason}`); });
 navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!$('steps').hidden && !asking && !session) camera(); });
