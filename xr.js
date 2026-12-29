@@ -95,6 +95,7 @@ async function realFrames(ms) {
 // ---- fotogrammi ----
 // Legge i fotogrammi direttamente dalla traccia: durante l'AR la pagina non è visibile e il browser può rallentare l'elemento video.
 let fresh = null, freshAt = 0, seenTime = -1, reader = null; // ultimo fotogramma non ancora usato
+const shown = () => video.getVideoPlaybackQuality?.().totalVideoFrames ?? video.currentTime; // currentTime avanza anche con l'immagine ferma
 async function pump() {
   reader?.cancel().catch(() => { }); reader = null; fresh?.close(); fresh = null; if (!self.MediaStreamTrackProcessor) return;
   try {
@@ -119,7 +120,7 @@ function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null;
   if (fresh) { src = fresh; W = src.displayWidth; H = src.displayHeight; stats.via = 'diretta'; }
-  else if (alive && now - freshAt > 400 && video.readyState >= 2 && video.currentTime !== seenTime) { src = video; seenTime = video.currentTime; W = video.videoWidth; H = video.videoHeight; stats.via = 'video'; }
+  else if (alive && now - freshAt > 400 && video.readyState >= 2 && shown() !== seenTime) { src = video; seenTime = shown(); W = video.videoWidth; H = video.videoHeight; stats.via = 'video'; }
   if (src) { try { eye.load(src, W, H); frameNo++; frameAt = liveAt = now; tally.cam++; } finally { fresh?.close(); fresh = null; } }
   else if (camId && now - Math.max(liveAt, startAt) > 2500) revive();
   // 2. pixel pronti -> worker
