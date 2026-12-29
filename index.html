@@ -8,21 +8,28 @@
 *{box-sizing:border-box}
 body{margin:0;min-height:100dvh;color-scheme:dark;background:#0046ad;color:#fff;font:18px/1.45 Rubik,system-ui,sans-serif;display:grid;grid-template-columns:1.15fr 1fr;align-items:center}
 #hero{width:100%;height:min(86dvh,680px);display:block}
+[hidden]{display:none!important}
+#cam{width:calc(100% - 48px);max-height:80dvh;margin:24px;border-radius:14px;background:#000}
 main{padding:24px 32px 24px 8px;display:grid;gap:18px;max-width:560px}
 h1{font-size:clamp(34px,5vw,52px);line-height:1.05;font-weight:800;margin:0;text-wrap:balance}
 p{margin:0;color:#cfe0ff}
 button{font:700 20px/1.2 Rubik,system-ui,sans-serif;min-height:64px;padding:16px 28px;border:0;border-radius:14px;background:#ff4fd8;color:#14021a;cursor:pointer}
 button:disabled{opacity:.45;cursor:default}button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#force{background:#00296b;color:#fff;font-size:17px;min-height:52px}
 #note{min-height:1.45em;color:#fff}
-@media(max-width:700px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(240px,1fr) auto}#hero{height:100%;min-height:240px}main{padding:8px 20px 28px;margin:auto}}
+@media(max-width:700px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(240px,1fr) auto}#hero{height:100%;min-height:240px}[hidden]{display:none!important}
+#cam{width:calc(100% - 48px);max-height:80dvh;margin:24px;border-radius:14px;background:#000}
+main{padding:8px 20px 28px;margin:auto}}
 </style></head><body>
 <canvas id="hero" role="img" aria-label="Cubo di Rubik con frecce rosa che indicano la mossa"></canvas>
+<video id="cam" muted playsinline autoplay hidden aria-label="Immagine della telecamera"></video>
 <main>
   <h1>Risolvi il cubo di Rubik in AR</h1>
   <p>Guarda il cubo e giralo per mostrare le sei facce. Poi segui le frecce: ogni mossa viene riconosciuta e appare subito la successiva.</p>
-  <button id="go" disabled>Avvia</button>
+  <button id="go" disabled>Attiva la telecamera</button>
   <p id="note" role="status"></p>
-  <p><small>Versione 2</small></p>
+  <button id="force" hidden>Entra comunque</button>
+  <p><small>Versione 3</small></p>
 </main>
-<script src="core.js?v=2"></script><script src="render.js?v=2"></script><script src="scene.js?v=2"></script><script src="guide.js?v=2"></script><script src="xr.js?v=2"></script>
+<script src="core.js?v=3"></script><script src="render.js?v=3"></script><script src="scene.js?v=3"></script><script src="guide.js?v=3"></script><script src="xr.js?v=3"></script>
 </body></html>

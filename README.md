@@ -2,7 +2,7 @@
 
 Web app in realtà mista per Meta Quest 3: riconosce il cubo di Rubik con le telecamere del visore e mostra con frecce le mosse per risolverlo.
 
-Si apre dal browser del Quest, in HTTPS. Al primo avvio va consentito il permesso «Headset cameras».
+Si apre dal browser del Quest, in HTTPS. Il permesso «Headset cameras» si dà nella pagina, prima di entrare in AR.
 
 ## Come funziona
 

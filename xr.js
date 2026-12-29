@@ -10,7 +10,7 @@ let cal = { ...CAL0 }; try { const c = JSON.parse(localStorage.getItem('cuboAR-c
 const saveCal = () => { try { localStorage.setItem('cuboAR-cal', JSON.stringify({ yaw: cal.yaw, pitch: cal.pitch })); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=2'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=3'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -22,27 +22,47 @@ let turnStart = 0, dirty = true;
 const guide = new self.Guide(solve, ev => { dirty = true; turnStart = performance.now(); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
 
 // ---- telecamera ----
-let video = null, stream = null, side = -1;
+const video = $('cam'); let stream = null, side = -1;
+const fail = name => Object.assign(new Error(name), { name });
+const closeCam = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; camOk = false; };
+let camOk = false;                   // vero solo dopo aver visto immagini reali
+// Chiede il permesso quando la pagina è ancora visibile: durante l'AR la finestra del permesso non si può usare.
 async function openCam() {
-  if (stream?.getVideoTracks()[0]?.readyState === 'live') return;
-  const size = { width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 60 } };
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', ...size } });
+  if (camOk && stream?.getVideoTracks()[0]?.readyState === 'live') return;
+  closeCam();
+  const size = { width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 60 } }, get = v => navigator.mediaDevices.getUserMedia({ audio: false, video: { ...v, ...size } });
+  // "exact": senza, il Quest può dare la telecamera virtuale dell'avatar, sempre nera
+  try { stream = await get({ facingMode: { exact: 'environment' } }); } catch (e) { throw e?.name === 'OverconstrainedError' || e?.name === 'NotFoundError' ? fail('Virtuale') : e; }
   const num = d => +(d.label.match(/\d+/)?.[0] ?? 0), backs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && /back/i.test(d.label)).sort((a, b) => num(a) - num(b));
-  const cur = () => backs.findIndex(d => d.label === stream.getVideoTracks()[0].label);
-  if (backs.length && cur() !== 0) { stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: backs[0].deviceId }, ...size } }); }
+  const label = () => stream.getVideoTracks()[0].label, cur = () => backs.findIndex(d => d.label === label());
+  if (/front/i.test(label())) { closeCam(); throw fail('Virtuale'); }
+  if (backs.length && cur() !== 0) { const right = cur(); stream.getTracks().forEach(t => t.stop()); try { stream = await get({ deviceId: { exact: backs[0].deviceId } }); } catch { stream = await get({ deviceId: { exact: backs[right > 0 ? right : 0].deviceId } }); } }
   side = cur() > 0 ? 1 : -1;
-  // il video sta nella pagina, quasi invisibile: fuori dalla pagina alcuni browser ne fermano i fotogrammi
-  if (!video) { video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, autoplay: true }); video.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none'; document.body.append(video); }
-  video.srcObject = stream; await video.play();
+  video.srcObject = stream; video.hidden = false; video.play().catch(() => { });
+  await realFrames(8000); camOk = true;
+}
+// aspetta immagini che cambiano e non sono nere
+async function realFrames(ms) {
+  const c = document.createElement('canvas'); c.width = 48; c.height = 36; const g = c.getContext('2d', { willReadFrequently: true });
+  let last = -1, moved = 0, dark = false; const end = performance.now() + ms;
+  while (performance.now() < end) {
+    await new Promise(r => setTimeout(r, 100));
+    if (!stream || stream.getVideoTracks()[0].readyState !== 'live') throw fail('Ferma');
+    if (video.readyState < 2) continue;
+    g.drawImage(video, 0, 0, 48, 36); const d = g.getImageData(0, 0, 48, 36).data; let sum = 0, light = 0; for (let i = 0; i < d.length; i += 4) { sum = (sum * 31 + d[i] + d[i + 1] * 7 + d[i + 2]) >>> 0; light += d[i + 1]; }
+    dark = light / (48 * 36) < 4; if (!dark && sum !== last && last !== -1) moved++; last = sum;
+    if (moved >= 3) return;
+  }
+  throw fail(dark ? 'Nera' : 'Ferma');
 }
 
 // ---- riconoscimento nel worker, un fotogramma alla volta ----
-const det = new Worker('detector-worker.js?v=2'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
+const det = new Worker('detector-worker.js?v=3'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let lookAt = 0, preview = null, liveAt = 0, faceAt = 0; // anteprima, ultimo fotogramma diverso, ultima faccia trovata
 const stats = { ms: 0, loop: 0, hz: 0, last: 0 };
 function push(now) {
   if (busy && now - busy < 1500) return;
-  if (!video || video.readyState < 2 || (video.currentTime === sent && now - sentAt < 60)) return;
+  if (video.readyState < 2 || (video.currentTime === sent && now - sentAt < 60)) return;
   sent = video.currentTime; sentAt = now; busy = now; const id = ++frameId;
   const W = video.videoWidth, H = video.videoHeight;
   let r = roi && now - roiT < 350 ? roi : null;
@@ -53,6 +73,7 @@ det.onmessage = ({ data: d }) => {
   if (d.id !== frameId) return;
   busy = 0; const now = performance.now(); stats.ms += (d.ms - stats.ms) * 0.1; stats.loop += (now - tcap - stats.loop) * 0.1; stats.hz += (1000 / Math.max(1, now - stats.last) - stats.hz) * 0.1; stats.last = now;
   if (d.faces.length) faceAt = now;
+  if (d.faces.length || d.preview?.light > 12) camOk = true;
   if (d.preview) { preview?.img.close(); preview = { ...d.preview, faces: d.faces, n: (preview?.n || 0) + 1 }; if (d.preview.changed) liveAt = now; }
   if (session) found(d.faces, now);
 };
@@ -113,7 +134,7 @@ function words() {
   if (align) return ['Allinea il contorno al cubo', 'Pizzica e trascina, poi tocca Salva.'];
   if (guide.mode === 'scan') {
     const t = performance.now();
-    if (t - Math.max(liveAt, startAt) > 3000) return ['Telecamera ferma', 'Non arrivano immagini. Esci, ricarica la pagina e consenti le telecamere.'];
+    if (t - Math.max(liveAt, startAt) > 3000) return ['Telecamera ferma', 'Torno alla pagina per riattivarla…'];
     if (preview && preview.light < 12) return ['Immagine troppo buia', 'Accendi una luce: nel riquadro devi vedere bene il cubo.'];
     if (!guide.note && !guide.covered && t - Math.max(faceAt, startAt) > 3500) return [n ? `${n} facce lette su 6` : 'Non vedo ancora il cubo', 'Portalo al centro del riquadro, con una faccia verso di te e le dita sui bordi.'];
   }
@@ -178,12 +199,14 @@ function hands(frame, now) {
 const onSelect = e => { const s = e.inputSource, id = inputs.get(s); if (id) { if (!touch) press(id); } else if (!s.hand && !align && guide.mode === 'guide') press('next'); };
 
 // ---- ciclo AR ----
-let startAt = 0, session = null, space = null, gl = null, layer = null;
+let lost = false, startAt = 0, session = null, space = null, gl = null, layer = null;
 const view = M.inv;
 function draw(t, frame) {
   session.requestAnimationFrame(draw);
   const now = performance.now(), vp = frame.getViewerPose(space); push(now); if (!vp) return;
   const o = vp.transform; head = quatM(o.orientation, o.position); hist.push({ t: now, m: head }); if (hist.length > 60) hist.shift();
+  // senza immagini l'AR è inutile: torna alla pagina, dove il permesso si può dare
+  if (guide.mode === 'scan' && (now - Math.max(liveAt, startAt) > 5000 || (!camOk && now - startAt > 7000))) { lost = true; session.end().catch(() => { }); return; }
   placePanel(now); hands(frame, now); paint(gl);
   const g = gl.g, live = cube && now - cube.seen < 1300, P = live && M.from(cube.x, cube.y, cube.z, cube.p, CUBIE), showArrow = live && guide.move && !align;
   if (live) {
@@ -217,7 +240,7 @@ async function enter() {
     session.addEventListener('select', onSelect);
     session.addEventListener('selectstart', e => { if (align && !inputs.get(e.inputSource)) drag = { s: e.inputSource, p: null }; });
     session.addEventListener('selectend', () => { drag = null; });
-    session.addEventListener('end', () => { session = null; cube = null; panel = null; hist.length = 0; drag = touch = null; align = false; ui(); });
+    session.addEventListener('end', () => { session = null; cube = null; panel = null; hist.length = 0; drag = touch = null; align = false; if (lost) { lost = false; closeCam(); note(HELP.Ferma); } ui(); });
     ac ||= new AudioContext(); ac.resume?.(); dirty = true; busy = 0; startAt = performance.now(); session.requestAnimationFrame(draw);
   } catch (e) { session?.end().catch(() => { }); throw e; }
 }
@@ -225,20 +248,41 @@ async function enter() {
 // ---- pagina di avvio ----
 let supported = false;
 const note = t => { $('note').textContent = t; };
-function ui() { $('go').textContent = stream ? 'Entra in AR' : 'Avvia'; if (guide.mode === 'guide') $('go').textContent = `Riprendi dalla mossa ${guide.idx + 1} di ${guide.plan.length}`; $('go').disabled = !supported; }
-$('go').onclick = async () => {
-  $('go').disabled = true; note('');
-  try { await openCam(); }
-  catch (e) { note(e?.name === 'NotAllowedError' ? 'Serve il permesso «Headset cameras» del visore. Consentilo, ricarica la pagina e riprova.' : `Telecamera non disponibile (${e?.name || e}). Aggiorna il browser del Quest e riprova.`); return ui(); }
-  try { await enter(); }
-  catch (e) { note(e?.name === 'SecurityError' || e?.name === 'NotAllowedError' ? 'Telecamera pronta. Tocca ancora per entrare in AR.' : `Sessione AR non avviata (${e?.message || e}).`); }
-  ui();
+const PERM = 'Tocca il lucchetto accanto all’indirizzo, attiva «Headset cameras» e ricarica la pagina. In alternativa: Impostazioni del visore, Privacy e sicurezza, Browser.';
+const HELP = {
+  NotAllowedError: 'Il permesso è stato negato. ' + PERM,
+  Virtuale: 'Il browser concede solo la telecamera virtuale, che non vede la stanza. ' + PERM,
+  Nera: 'La telecamera dà solo immagini nere. Attiva la vista della stanza nel visore e riprova, oppure prova a entrare comunque. Se non basta: ' + PERM,
+  Ferma: 'La telecamera non invia immagini. Chiudi le altre app che la usano e riprova. Se non basta: ' + PERM,
+  NotReadableError: 'La telecamera è occupata da un’altra app o scheda. Chiudila e riprova.',
 };
+function ui() {
+  const ready = camOk && stream?.getVideoTracks()[0]?.readyState === 'live';
+  $('go').textContent = !supported || ready ? guide.mode === 'guide' ? `Riprendi dalla mossa ${guide.idx + 1} di ${guide.plan.length}` : 'Entra in AR' : 'Attiva la telecamera';
+  if (ready) $('force').hidden = true; $('go').disabled = !supported; video.hidden = !ready; $('hero').hidden = ready;
+}
+async function camera() {
+  $('go').disabled = true; $('go').textContent = 'Aspetto la telecamera…'; note('Se compare una richiesta, spunta «Headset cameras» e tocca Consenti.');
+  try { await openCam(); note('La telecamera funziona: qui vedi la sua immagine. Ora puoi entrare in AR.'); }
+  catch (e) { const maybe = stream && ['Nera', 'Ferma'].includes(e.name); if (!maybe) closeCam(); $('force').hidden = !maybe; note(HELP[e?.name] || `Telecamera non disponibile (${e?.name || e}). Aggiorna il browser del Quest e riprova.`); }
+  ui();
+}
+$('go').onclick = async () => {
+  // due tocchi distinti: prima il permesso nella pagina, poi l'AR
+  if (!camOk || stream?.getVideoTracks()[0]?.readyState !== 'live') return camera();
+  start();
+};
+$('force').onclick = () => start();
+async function start() {
+  $('go').disabled = true; note('');
+  try { await enter(); } catch (e) { note(`Sessione AR non avviata (${e?.message || e}). Riprova.`); }
+  ui();
+}
 (async () => {
   try { supported = !!await navigator.xr?.isSessionSupported('immersive-ar'); } catch { }
-  if (!supported) note('Apri questa pagina nel browser del Meta Quest 3 per usarla.');
-  try { if (supported && (await navigator.permissions.query({ name: 'camera' })).state === 'granted') await openCam(); } catch { }
-  document.fonts?.load('800 40px Rubik').then(() => { dirty = true; }, () => { }); ui();
+  ui(); if (!supported) note('Apri questa pagina nel browser del Meta Quest 3 per usarla.');
+  document.fonts?.load('800 40px Rubik').then(() => { dirty = true; }, () => { });
+  try { if (supported && (await navigator.permissions.query({ name: 'camera' })).state === 'granted') await camera(); } catch { }
 })();
 self.__cubo = { pc, get align() { return align; }, guide, stats, get cube() { return cube; }, cal, press, get session() { return session; }, get panel() { return panel; }, get roi() { return roi; } };
 
@@ -246,7 +290,7 @@ self.__cubo = { pc, get align() { return align; }, guide, stats, get cube() { re
 const D = self.Disegno, HM = ['R', "U'", 'F', 'L2', 'D', "B'"], VF = { R: ['F', 0], U: ['F', 0], F: ['F', 0], L: ['L', 0], D: ['F', 2], B: ['B', 0] };
 let hs = ['R', 'U', 'F'].reduce(C.apply, C.SOLVED), hi = 0, ht = performance.now(); const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function hero(now) {
-  if (!session) {
+  if (!session && !$('hero').hidden) {
     const c = $('hero'), r = c.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1), W = Math.round(r.width * d), H = Math.round(r.height * d); if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
     if (!calm && now - ht > 2200) { hs = C.apply(hs, HM[hi]); hi = (hi + 1) % HM.length; ht = now; }
     const g = c.getContext('2d'), mv = HM[hi], q = C.turns(mv), cam = { f: Math.min(W, H) * 1.7, cx: W / 2, cy: H / 2 }, P = D.look(...VF[mv[0]], 32, -26, 9.6), x = calm ? 0 : Math.max(0, Math.min(1, (now - ht - 500) / 1100)), e = x * x * (3 - 2 * x);

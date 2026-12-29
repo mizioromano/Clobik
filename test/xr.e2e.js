@@ -50,7 +50,7 @@ await pg.evaluate(([PITCH,NOBLACK])=>{
     setTimeout(tick,25)}
   tick();
 },[PITCH,!process.env.NERO]);
-await pg.click("#go",{timeout:5000});const t=Date.now();let last='',shot=0;
+await pg.click("#go",{timeout:5000});await pg.waitForFunction(()=>document.getElementById('go').textContent==='Entra in AR',null,{timeout:12000});await pg.screenshot({path:'/tmp/x05.png'});await pg.click("#go");const t=Date.now();let last='',shot=0;
 while(Date.now()-t<LIM){const s=await pg.evaluate(()=>{const c=__cubo,q=c.guide;return{mode:q.mode,shots:q.shots.length,cand:q.cand.map(c=>c.num.join('')).join(),idx:q.idx,len:q.plan.length,mv:q.move,same:q.state===__sim.real,note:q.note,log:__sim.log.splice(0).join(),ms:+c.stats.ms.toFixed(1),loop:+c.stats.loop.toFixed(0),hz:+c.stats.hz.toFixed(0),n:document.getElementById('note').textContent}});
  const k=[s.mode,s.shots,s.idx,s.len].join();if(k!==last){console.log(((Date.now()-t)/1000).toFixed(1),JSON.stringify(s));last=k}
  if(s.mode==='scan'&&s.shots===3&&shot<1){shot=1;await pg.screenshot({path:'/tmp/x1.png'});fs.writeFileSync('/tmp/p1.png',Buffer.from((await pg.evaluate(()=>__cubo.pc.toDataURL())).split(',')[1],'base64'))}
