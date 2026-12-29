@@ -1,5 +1,5 @@
 // Riconoscimento fuori dal ciclo grafico. Riceve un fotogramma e la zona da guardare, restituisce le facce in pixel del fotogramma.
-importScripts('core.js?v=4');
+importScripts('core.js?v=5');
 let cv = null, g = null, small = null, sg = null, sum = 0;
 onmessage = e => {
   const { bmp, roi, id } = e.data, t0 = performance.now(), W = bmp.width, H = bmp.height;

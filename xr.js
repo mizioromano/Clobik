@@ -10,7 +10,7 @@ let cal = { ...CAL0 }; try { const c = JSON.parse(localStorage.getItem('cuboAR-c
 const saveCal = () => { try { localStorage.setItem('cuboAR-cal', JSON.stringify({ yaw: cal.yaw, pitch: cal.pitch })); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=4'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=5'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -40,21 +40,25 @@ async function openCam() {
   catch (e) { if (e?.name !== 'OverconstrainedError') throw e; log('Vincolo rifiutato, chiedo una telecamera qualsiasi'); stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true }); }
   log(`Concessa: ${label()}`);
   // dopo il consenso le telecamere del visore possono comparire con un attimo di ritardo
-  let backs = [];
+  const front = d => /front/i.test(d.label), back = d => /back/i.test(d.label); let list = [], seen = '';
   for (const ms of [0, 400, 800, 1800]) {
-    await wait(ms); const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-    backs = all.filter(d => /back/i.test(d.label)).sort((a, b) => num(a) - num(b)); if (ms === 0 || backs.length) log(`Telecamere viste: ${all.map(d => d.label || 'senza nome').join('; ') || 'nessuna'}`);
-    if (backs.length || !/front/i.test(label())) break;
+    await wait(ms); const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'), names = all.map(d => d.label || 'senza nome').join('; ') || 'nessuna';
+    if (names !== seen) log(`Telecamere viste: ${seen = names}`);
+    list = all.filter(d => !front(d)).sort((a, b) => back(b) - back(a) || num(a) - num(b)); if (list.length) break;
   }
-  const cur = () => backs.findIndex(d => d.label === label());
-  if (!backs.length && /front/i.test(label())) throw fail('Virtuale');
-  if (backs.length && cur() !== 0) for (const d of backs) {
-    stream.getTracks().forEach(t => t.stop());
-    try { stream = await get({ deviceId: { exact: d.deviceId } }); log(`Uso: ${label()}`); break; } catch (e) { log(`${d.label}: ${e.name}`); if (d === backs.at(-1)) throw e; }
+  if (!list.length) { if (/front/i.test(label())) throw fail('Virtuale'); list = [null]; }
+  // prova una telecamera alla volta e tiene la prima che dà immagini vere, qualunque nome abbia
+  let error = null;
+  for (const d of list) {
+    try {
+      if (d && d.label !== label()) { stream.getTracks().forEach(t => t.stop()); stream = await get({ deviceId: { exact: d.deviceId } }); }
+      log(`Provo: ${label()}`); video.srcObject = stream; video.hidden = false; video.play().catch(() => { });
+      await realFrames(list.length > 1 ? 7000 : 15000);
+      const backs = list.filter(x => x && back(x)); side = backs.length > 1 && backs.indexOf(d) === 1 ? 1 : -1; camOk = true;
+      const t = stream.getVideoTracks()[0].getSettings?.() || {}; log(`Immagini in arrivo: ${t.width || video.videoWidth}x${t.height || video.videoHeight}`); return;
+    } catch (e) { log(`${d?.label || label()}: ${e.name}`); error = e; }
   }
-  side = cur() > 0 ? 1 : -1;
-  video.srcObject = stream; video.hidden = false; video.play().catch(() => { });
-  log('Aspetto le immagini'); await realFrames(15000); camOk = true; log('Immagini in arrivo');
+  throw error;
 }
 // aspetta immagini che cambiano e non sono nere
 async function realFrames(ms) {
@@ -72,7 +76,7 @@ async function realFrames(ms) {
 }
 
 // ---- riconoscimento nel worker, un fotogramma alla volta ----
-const det = new Worker('detector-worker.js?v=4'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
+const det = new Worker('detector-worker.js?v=5'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let lookAt = 0, preview = null, liveAt = 0, faceAt = 0; // anteprima, ultimo fotogramma diverso, ultima faccia trovata
 const stats = { ms: 0, loop: 0, hz: 0, last: 0 };
 function push(now) {
