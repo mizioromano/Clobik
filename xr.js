@@ -10,7 +10,7 @@ let cal = { ...CAL0 }; try { const c = JSON.parse(localStorage.getItem('cuboAR-c
 const saveCal = () => { try { localStorage.setItem('cuboAR-cal', JSON.stringify({ yaw: cal.yaw, pitch: cal.pitch })); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=5'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=6'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -46,7 +46,12 @@ async function openCam() {
     if (names !== seen) log(`Telecamere viste: ${seen = names}`);
     list = all.filter(d => !front(d)).sort((a, b) => back(b) - back(a) || num(a) - num(b)); if (list.length) break;
   }
-  if (!list.length) { if (/front/i.test(label())) throw fail('Virtuale'); list = [null]; }
+  if (!list.length && /front/i.test(label())) { // solo l'avatar: la libera e chiede in modo esplicito quella che vede la stanza
+    closeCam(); log('Chiedo solo le telecamere del visore');
+    try { stream = await get({ facingMode: { exact: 'environment' } }); log(`Concessa: ${label()}`); } catch (e) { log(`Rifiutate dal browser: ${e.name}`); throw fail('Virtuale'); }
+    if (/front/i.test(label())) throw fail('Virtuale');
+  }
+  if (!list.length) list = [null];
   // prova una telecamera alla volta e tiene la prima che dà immagini vere, qualunque nome abbia
   let error = null;
   for (const d of list) {
@@ -76,7 +81,7 @@ async function realFrames(ms) {
 }
 
 // ---- riconoscimento nel worker, un fotogramma alla volta ----
-const det = new Worker('detector-worker.js?v=5'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
+const det = new Worker('detector-worker.js?v=6'); let busy = 0, sent = -1, sentAt = 0, frameId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let lookAt = 0, preview = null, liveAt = 0, faceAt = 0; // anteprima, ultimo fotogramma diverso, ultima faccia trovata
 const stats = { ms: 0, loop: 0, hz: 0, last: 0 };
 function push(now) {
@@ -272,12 +277,13 @@ const PERM = 'Tocca il lucchetto accanto all’indirizzo, attiva «Headset camer
 const HELP = {
   Sospesa: 'Il browser non ha risposto alla richiesta. Cerca una finestra del permesso aperta, anche dietro a questa, e riprova. Se non c’è: ' + PERM,
   NotAllowedError: 'Il permesso è stato negato. ' + PERM,
-  Virtuale: 'Il browser concede solo la telecamera virtuale, che non vede la stanza. ' + PERM,
+  Virtuale: 'Il visore mostra al browser solo la telecamera dell’avatar. Segui i passi qui sotto.',
   Nera: 'La telecamera dà solo immagini nere. Attiva la vista della stanza nel visore e riprova, oppure prova a entrare comunque. Se non basta: ' + PERM,
   Ferma: 'La telecamera non invia immagini. Chiudi le altre app che la usano e riprova. Se non basta: ' + PERM,
   NotReadableError: 'La telecamera è occupata da un’altra app o scheda. Chiudila e riprova.',
 };
 function ui() {
+  if (camOk) $('steps').hidden = true;
   const ready = camOk && stream?.getVideoTracks()[0]?.readyState === 'live';
   $('go').textContent = !supported || ready ? guide.mode === 'guide' ? `Riprendi dalla mossa ${guide.idx + 1} di ${guide.plan.length}` : 'Entra in AR' : 'Attiva la telecamera';
   if (ready) $('force').hidden = true; $('go').disabled = !supported; video.hidden = !ready; $('hero').hidden = ready;
@@ -293,7 +299,7 @@ async function camera() {
   } catch (e) {
     log(`Errore: ${e?.name || e}${e?.message && e.message !== e.name ? ` (${e.message})` : ''}`);
     const maybe = stream && ['Nera', 'Ferma'].includes(e?.name); if (!maybe) closeCam(); $('force').hidden = !maybe;
-    note(`Tentativo ${tries} non riuscito. ${HELP[e?.name] || `Telecamera non disponibile (${e?.name || e}).`}`); $('more').open = true;
+    note(`Tentativo ${tries} non riuscito. ${HELP[e?.name] || `Telecamera non disponibile (${e?.name || e}).`}`); $('more').open = true; $('steps').hidden = e?.name !== 'Virtuale';
   }
   asking = false; ui();
 }
@@ -310,7 +316,8 @@ async function start() {
 }
 addEventListener('error', e => { log(`Errore nella pagina: ${e.message}`); $('more').open = true; });
 addEventListener('unhandledrejection', e => { log(`Errore nella pagina: ${e.reason?.message || e.reason}`); });
-self.__pronta = true;
+navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!$('steps').hidden && !asking && !session) camera(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('steps').hidden && !asking && !session) camera(); });
 (async () => {
   try { supported = !!await navigator.xr?.isSessionSupported('immersive-ar'); } catch { }
   ui(); if (!supported) note('Apri questa pagina nel browser del Meta Quest 3 per usarla.');
