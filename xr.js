@@ -12,7 +12,7 @@ let over = false, align = false; try { over = localStorage.getItem('clobik-sopra
 const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=13'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=14'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -118,7 +118,7 @@ async function revive() {
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, age: CAL0.lag, via: '' }, tally = { t: 0, cam: 0, det: 0 };
 let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, shotAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let light = 99, liveAt = 0, faceAt = 0, seenFaces = [];
-const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=13'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=14'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
 function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null, shot = now - cal.lag;
@@ -127,18 +127,18 @@ function push(now) {
   if (src) { try { eye.load(src, W, H); frameNo++; frameAt = liveAt = now; shotAt = shot; tally.cam++; } finally { fresh?.close(); fresh = null; } }
   else if (camId && now - Math.max(liveAt, startAt) > 2500) revive();
   // 2. pixel pronti -> worker
-  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id, W, H, f: cal.f }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
+  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id, W, H, f: cal.f, q: j.q }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
   // 3. worker libero -> chiede la zona del cubo nell'ultimo fotogramma
   const d = dets.find(d => !d.job); if (!d || grabbed === frameNo || !['scan', 'guide', 'done'].includes(guide.mode)) return;
   let r = roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
   const x = Math.max(0, r.x), y = Math.max(0, r.y); r = { ...r, x, y, w: Math.min(W, r.x + r.w) - x, h: Math.min(H, r.y + r.h) - y }; if (r.w < 40 || r.h < 40) { roi = null; return; }
   const s = Math.min(1, r.max / Math.max(r.w, r.h)), w = Math.round(r.w * s), h = Math.round(r.h * s);
-  grabbed = frameNo; d.job = { id: ++jobId, t: now, at: frameAt, shot: shotAt, roi: r, w, h, read: eye.grab(r, w, h) };
+  grabbed = frameNo; d.job = { id: ++jobId, t: now, at: frameAt, shot: shotAt, roi: r, w, h, read: eye.grab(r, w, h), ...question(shotAt) };
 }
 function result(d, m) {
   const j = d.job; if (!j || m.id !== j.id) return; d.job = null; const now = performance.now(); tally.det++;
   stats.ms += (m.ms - stats.ms) * 0.1; stats.loop += (now - j.at - stats.loop) * 0.1; light = m.light;
-  if (m.id < lastId || !session) return; lastId = m.id; tcap = j.shot; seenFaces = m.faces; if (m.faces.length) faceAt = now; found(m.faces, now);
+  if (m.id < lastId || !session) return; lastId = m.id; tcap = j.shot; seenFaces = m.faces; if (m.faces.length) faceAt = now; strip(m.fit, j, now); found(m.faces, now);
 }
 function measure(now) { const s = (now - tally.t) / 1000; if (s < 0.7) return; stats.cam = Math.round(tally.cam / s); stats.hz = Math.round(tally.det / s); tally.t = now; tally.cam = tally.det = 0; dirty = true; }
 
@@ -171,16 +171,18 @@ function found(faces, now) {
     roi = { x: (x0 + x1 - s) / 2, y: (y0 + y1 - s) / 2, w: s, h: s, max: guide.mode === 'scan' ? SCAN : FOLLOW, min: 5 }; roiT = now;
   }
   framing(faces, now);
-  const before = guide.canSee, got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
+  const before = guide.canSee; let got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
   if (guide.mode === 'scan') {
     if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy).sort((a, b) => a.e - b.e)[0]; anchor = M.pt(Q, mul(P.t, CUBIE)); anchorT = now; }
     cube = null; return;
   }
-  if (!got?.length) return;
-  got.sort((a, b) => Math.hypot(b.quad[0][0] - b.quad[2][0], b.quad[0][1] - b.quad[2][1]) - Math.hypot(a.quad[0][0] - a.quad[2][0], a.quad[0][1] - a.quad[2][1]));
-  const q = got[0].quad, cell = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) / 3;
+  const lead = live && live.t === now && live; if (!got?.length && !lead) return;
+  got = got || []; got.sort((a, b) => Math.hypot(b.quad[0][0] - b.quad[2][0], b.quad[0][1] - b.quad[2][1]) - Math.hypot(a.quad[0][0] - a.quad[2][0], a.quad[0][1] - a.quad[2][1]));
   const world = P => { const R = [0, 1, 2].map(j => norm(add(M.pt(Q, [P.m[0][j], P.m[1][j], P.m[2][j]]), M.pt(Q, [0, 0, 0]), -1))); return { x: R[0], y: R[1], z: R[2], p: M.pt(Q, mul(P.t, CUBIE)), rms: P.rms }; };
-  const cs = C.solveCube(got, F, cx, cy).filter(P => P.rms < Math.max(1.2, cell * 0.1)).map(world); if (!cs.length) return;
+  let cs = []; if (got.length && !lead?.layer) { const q = got[0].quad, cell = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) / 3; cs = C.solveCube(got, F, cx, cy).filter(P => P.rms < Math.max(1.2, cell * 0.1)).map(world); }
+  // le facce danno la posa più precisa, ma l'orientamento lo decide l'inseguimento: una striscia che gira non deve far girare tutto il cubo
+  if (lead) { const l = world(lead.P); cs = cs.filter(c => dot(c.x, l.x) + dot(c.y, l.y) + dot(c.z, l.z) > 2.75); if (!cs.length) cs = [l]; }
+  if (!cs.length) return;
   const near = c => cube ? dot(c.x, cube.x) + dot(c.y, cube.y) + dot(c.z, cube.z) : 0;
   let b = cs[0]; if (cs[1] && cs[1].rms < cs[0].rms * 1.7 + 0.15 && near(cs[1]) > near(cs[0])) b = cs[1];
   anchor = b.p; anchorT = now;
@@ -190,6 +192,19 @@ function found(faces, now) {
   const jump = Math.hypot(...add(b.p, cube.p, -1)), turn = 3 - near(b), k = Math.max(0.3, Math.min(1, jump / 0.012, 1), Math.min(1, turn / 0.05));
   const x = norm(add(mul(cube.x, 1 - k), b.x, k)), y0 = add(mul(cube.y, 1 - k), b.y, k), y = norm(add(y0, x, -dot(x, y0)));
   cube = { x, y, z: cross(x, y), p: add(mul(cube.p, 1 - k), b.p, k), raw: b.p, seen: now, at: tcap, v };
+}
+
+// ---- striscia che ruota (track.js): domanda per il worker e risposta ----
+const tracker = new self.Striscia.Tracker(); let live = null, camAt = null; // live: ultimo esito buono {P, layer, t}
+const steer = (T, P) => { const o = M.pt(T, [0, 0, 0]), c = [0, 1, 2].map(j => add(M.pt(T, [P.m[0][j], P.m[1][j], P.m[2][j]]), o, -1)); return { m: [0, 1, 2].map(i => c.map(v => v[i])), t: mul(M.pt(T, mul(P.t, CUBIE)), 1 / CUBIE) }; };
+function question(t) {
+  if (guide.mode !== 'guide' || !guide.move || !guide.means) { tracker.reset(); live = null; return {}; }
+  const h = headAt(t); if (!h) return {}; const Q = M.mul(h, camToHead()), T = camAt && M.mul(M.inv(Q), camAt); // posa di prima, vista da dove sta la testa ora
+  const q = tracker.ask(guide.state, guide.move, T ? P => steer(T, P) : undefined); q.means = guide.means; if (stats.ms > 45 && jobId % 2) delete q.probe; return { q, Q }; // visore lento: cerca le mosse sbagliate un fotogramma sì e uno no
+}
+function strip(r, j, now) {
+  if (!r?.still || !j.q || guide.mode !== 'guide' || j.q.state !== guide.state || j.q.move !== guide.move) return;
+  const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
 }
 
 // ---- segnale di inquadratura ----
@@ -205,7 +220,7 @@ function framing(faces, now) {
 }
 
 // ---- cubo virtuale: colori fermi. Lo strato gira una volta sola, quando la mossa è stata fatta davvero sul cubo reale. ----
-const TURN = 450; let shown3 = '', spins = [], spin = null; // stato disegnato, mosse da mostrare, mossa in corso
+const TURN = 300; let shown3 = '', spins = [], spin = null; // stato disegnato, mosse da mostrare, mossa in corso
 function shownCube(now) {
   if (!['guide', 'done'].includes(guide.mode) || !guide.state) { shown3 = ''; spins = []; spin = null; return null; }
   if (!shown3) shown3 = guide.state;
@@ -386,7 +401,7 @@ function draw(t, frame) {
     const face = M.mul(M.from(col(panel.m, 0), col(panel.m, 1), col(panel.m, 2), [0, 0, 0]), M.from(...R, [0, 0, 0]));
     big = M.from(col(face, 0), col(face, 1), col(face, 2), M.pt(panel.m, [0, -PH / 2 - BIG * 2.6 - 0.012, 0]), BIG);
     S.cube(c, sh.state, sh.layer); if (m && !guide.doubt && !sh.layer) S.arrows(c, m, now, M.pt(M.inv(big), col(head, 3))); gl.upload('big', c);
-    if (m && over && cube && now - cube.seen < 400) { on = onCube(now); const o = new Mesh(); S.cube(o, sh.state, sh.layer); gl.upload('on', o); }
+    if (m && over && cube && now - cube.seen < 400) { on = onCube(now); const o = new Mesh(); const y = live && live.layer && now - live.t < 250 ? live.layer : null; S.cube(o, guide.state, y ? { f: y.f, ang: y.th } : null); gl.upload('on', o); }
   }
   // riquadro con quello che vede la telecamera, e il contorno delle facce trovate
   const pw = PV * W / H, pv = M.from(col(panel.m, 0), col(panel.m, 1), col(panel.m, 2), M.pt(panel.m, [-(PW + pw) / 2 - 0.012, 0, 0])), marks = new Mesh(), Z = [0, 0, 1], at = ([x, y]) => [(x / W - 0.5) * pw, (0.5 - y / H) * PV, 0.002];
@@ -473,7 +488,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && !$
   document.fonts?.load('800 40px Rubik').then(() => { dirty = true; }, () => { });
   try { if (supported && (await navigator.permissions.query({ name: 'camera' })).state === 'granted') await camera(); } catch { }
 })();
-self.__cubo = { pc, get shown() { return { state: shown3, spin: !!spin, pose }; }, get frame() { return frameNow; }, get hover() { return hover; }, PW, PH, guide, stats, get cube() { return cube; }, get on() { return cube && onCube(performance.now()); }, get align() { return align; }, get over() { return over; }, cal, press, get session() { return session; }, get panel() { return panel; }, get roi() { return roi; } };
+self.__cubo = { pc, get live() { return live; }, get shown() { return { state: shown3, spin: !!spin, pose }; }, get frame() { return frameNow; }, get hover() { return hover; }, PW, PH, guide, stats, get cube() { return cube; }, get on() { return cube && onCube(performance.now()); }, get align() { return align; }, get over() { return over; }, cal, press, get session() { return session; }, get panel() { return panel; }, get roi() { return roi; } };
 
 // cubo animato nella pagina
 const D = self.Disegno, HM = ['R', "U'", 'F', 'L2', 'D', "B'"], VF = { R: ['F', 0], U: ['F', 0], F: ['F', 0], L: ['L', 0], D: ['F', 2], B: ['B', 0] };

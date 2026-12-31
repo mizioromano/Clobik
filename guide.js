@@ -85,7 +85,7 @@ class Guide {
   }
   // applica una mossa allo stato e agli errori accumulati per casella
   turn(m) { const id = C.apply(String.fromCharCode(...Array(54).keys()), m); this.err = [...id].map(c => this.err[c.charCodeAt(0)]); }
-  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lastTry = 0; this.mute = performance.now() + 150; }
+  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.mute = performance.now() + 150; }
   next(auto) {
     if (this.mode !== 'guide') return;
     this.turn(this.plan[this.idx]); this.state = C.apply(this.state, this.plan[this.idx++]); this.note = '';
@@ -180,6 +180,20 @@ class Guide {
     this.note = x.path.length === 1 && p[0]?.[0] === x.path[0][0] ? 'Continua: manca ancora un pezzo del giro.' : head > 1 ? 'Mi sono riallineato: riparti da qui.' : 'Era un’altra mossa: annullala così.';
     this.settle(); this.onChange(out.length ? 'fix' : 'done');
   }
+  // esito dell'inseguimento della striscia (track.js): quando è sicuro comanda lui, il confronto delle facce resta come riserva
+  track(o, now) {
+    if (this.mode !== 'guide') return;
+    if (o.done) return o.done === this.move ? this.next(true) : this.resync({ path: [o.done], state: C.apply(this.state, o.done) });
+    if (o.ok) { this.lock = now + 250; this.agree = this.rolled = 0; this.bad = []; this.badAt = 0; this.guess = null; this.still = !!o.still; if (this.doubt) { this.doubt = false; this.onChange('cover'); } }
+  }
+  // caselle che continuano a non tornare: la lettura iniziale era sbagliata
+  check(a, o) {
+    if (!(a.alts.length === 1 && a.cost < 3)) return false;
+    const w = a.alts[0], grip = this.idx + w.f + w.k; if (grip !== this.errGrip) { this.errGrip = grip; this.errBase = [...this.err]; } // un riflesso in una sola posizione non basta: serve lo stesso errore in almeno tre
+    [w, ...w.rest].forEach((q, j) => { const s = o.seen[j], v = C.VIEW[q.f][q.k]; if (!q.tie) for (let i = 0; i < 9; i++) if (s.ok[i]) this.err[v[i]] = Math.min(this.errBase[v[i]] + 0.24, this.err[v[i]] + (s.T[i][this.state[v[i]]] - this.err[v[i]]) * 0.05); });
+    if (this.err.filter(e => e > 0.65).length > 1) { this.reset(); this.note = 'Qualche colore non torna: mostrami di nuovo le facce.'; this.onChange('retry'); return true; }
+    return false;
+  }
   follow(faces, now) {
     const o = this.observe(faces); if (!o) return [];
     const a = this.score(this.state, o, true), after = this.move && C.apply(this.state, this.move), b = after ? this.score(after, o, true) : { cost: 99, alts: [] };
@@ -195,6 +209,7 @@ class Guide {
     if (near && (near.pro > 1 || near.con > 1 || Math.abs(near.gain) > 0.8)) gain += Math.max(-1.5, Math.min(near.pro > 1 && !near.con ? 1.2 : 0.8, near.gain));
     // da qui la mossa si vedrebbe? Lo dice la geometria, sulle facce che ora si leggono
     if (after) { const v = this.state === this.seenState ? this.vis : 0.5, see = this.shows(o, pick.alts[0], this.state, after) ? 1 : 0; this.seenState = this.state; this.vis = v + (see - v) * 0.12; if (this.vis > 0.55) this.canSee = true; else if (this.vis < 0.2) this.canSee = false; }
+    if (now < this.lock) { if (this.still && a.cost <= b.cost && this.check(a, o)) return []; return out; }
     // La faccia che si gira è proprio quella di fronte: i suoi colori ruotano come se girasse tutto il cubo. Se la presa non è cambiata, è la mossa.
     const w0 = pick.alts[0], q0 = o.seen[0].d.quad, ang = Math.atan2(q0[1][1] - q0[0][1], q0[1][0] - q0[0][0]), one = a.alts.length === 1 && a.cost <= limit;
     if (after && Math.abs(gain) < 0.7 && this.hold && this.hold.n >= 6 && w0.f === this.move[0] && this.hold.f === w0.f && Math.abs(ang - this.hold.ang) < 0.45 && a.alts.every(x => x.k !== this.hold.k) && b.cost <= limit && b.alts.some(x => x.f === this.hold.f && x.k === this.hold.k)) {
@@ -208,11 +223,7 @@ class Guide {
       // il cubo virtuale si muove solo dopo la mossa vera: prove costanti nel tempo, e il doppio se il «prima» non si è mai visto bene
       const seenBefore = this.sure >= 3; if (this.agree >= (seenBefore ? 6 : 11) && now - this.agreeAt >= (seenBefore ? 300 : 700)) this.next(true); return out; }
     this.agree = Math.max(0, this.agree - (gain < -0.7 ? 3 : 0.3)); if (!this.agree) this.agreeAt = 0; if (gain < -0.7 && a.cost <= limit) this.sure++;
-    if (a.cost <= b.cost && a.alts.length === 1 && a.cost < 3) { // caselle che continuano a non tornare: la lettura iniziale era sbagliata
-      const w = a.alts[0], grip = this.idx + w.f + w.k; if (grip !== this.errGrip) { this.errGrip = grip; this.errBase = [...this.err]; } // un riflesso in una sola posizione non basta: serve lo stesso errore in almeno tre
-      [w, ...w.rest].forEach((q, j) => { const s = o.seen[j], v = C.VIEW[q.f][q.k]; if (!q.tie) for (let i = 0; i < 9; i++) if (s.ok[i]) this.err[v[i]] = Math.min(this.errBase[v[i]] + 0.24, this.err[v[i]] + (s.T[i][this.state[v[i]]] - this.err[v[i]]) * 0.05); });
-      if (this.err.filter(e => e > 0.65).length > 1) { this.reset(); this.note = 'Qualche colore non torna: mostrami di nuovo le facce.'; this.onChange('retry'); return []; }
-    }
+    if (a.cost <= b.cost && this.check(a, o)) return [];
     if (a.cost <= limit && a.cost <= b.cost) { this.good++; this.bad = []; if (this.good > 2) { this.guess = null; this.badAt = 0; this.doubt = false; } return out; }
     this.good = 0;
     if (a.cost <= limit) return out;
