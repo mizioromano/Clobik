@@ -11,10 +11,12 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Range;
+import android.util.Size;
 import android.view.Surface;
 import java.util.Arrays;
 import java.util.List;
@@ -22,7 +24,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Telecamera sinistra del visore (Camera2), con posa e ottica vere. Le immagini arrivano in una texture. */
 final class Cam {
-  static final int W = 1280, H = 960;
+  static final int W = 1280;
+  /** 1280 se il visore dà l'immagine quadrata: vede anche più in basso, dove stanno le mani. Altrimenti 960. */
+  static volatile int H = 960;
   private static final CameraCharacteristics.Key<Integer> SOURCE = new CameraCharacteristics.Key<>("com.meta.extra_metadata.camera_source", Integer.class), POSITION = new CameraCharacteristics.Key<>("com.meta.extra_metadata.position", Integer.class);
   final AtomicInteger fresh = new AtomicInteger();
   /** Lunghezza focale in pixel e matrice telecamera (x destra, y basso, z avanti) -> testa, per colonne. */
@@ -57,7 +61,8 @@ final class Cam {
     if (!wanted || opening || dev != null) return; opening = true; openedAt = SystemClock.elapsedRealtime(); int g = ++gen;
     try {
       String id = pick(); if (id == null) { Diario.log("nessuna telecamera del visore"); opening = false; retry(); return; }
-      CameraCharacteristics c = man.getCameraCharacteristics(id); calibrate(c);
+      CameraCharacteristics c = man.getCameraCharacteristics(id); StreamConfigurationMap map = get(c, CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP); Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+      H = sizes != null && Arrays.asList(sizes).contains(new Size(1280, 1280)) ? 1280 : 960; tex.setDefaultBufferSize(W, H); Diario.log("misure " + Arrays.toString(sizes) + ", scelta " + W + "x" + H); calibrate(c);
       man.openCamera(id, new CameraDevice.StateCallback() {
         @Override public void onOpened(CameraDevice d) { if (g != gen) { d.close(); return; } dev = d; opening = false; try { stream(c, g); } catch (Exception e) { Diario.log("avvio telecamera", e); close(); retry(); } }
         @Override public void onDisconnected(CameraDevice d) { d.close(); if (g != gen) return; Diario.log("telecamera scollegata"); close(); retry(); }

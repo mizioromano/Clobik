@@ -1,28 +1,30 @@
 // Partita intera senza visore: cubo finto davanti alla telecamera finta, app.js vero, lavoratori veri. Uso: node app.test.js
-const fs = require('fs'), path = require('path'), vm = require('vm'), R0 = path.join(__dirname, '../..'), A = path.join(R0, 'android/app/src/main/assets');
+const fs = require('fs'), path = require('path'), vm = require('vm'), R0 = process.env.WEB || path.join(__dirname, '../..'), A = path.join(__dirname, '../app/src/main/assets');
 const load = (ctx, ...f) => { for (const x of f) vm.runInContext(fs.readFileSync(x, 'utf8'), ctx, { filename: x }); return ctx; }, web = f => path.join(R0, f), as = f => path.join(A, f);
 const make = () => vm.createContext({ console });
 const main = load(make(), as('app.js'), ...['core.js', 'scene.js', 'track.js', 'guide.js'].map(web)), io = vm.runInContext('new ArrayBuffer(1048576)', main); main.boot(io);
 const det = [0, 1].map(() => load(make(), as('worker.js'), web('core.js'), web('track.js'), web('detector-worker.js'))), sol = load(make(), as('worker.js'), web('cube.js'), web('solve.js'), web('solver-worker.js'));
 require(web('core.js')); const { shoot } = require(web('test/scena.js')), C = globalThis.Cubo, inp = new Float64Array(io, 0, 256), res = new Float64Array(io, 2048, 256);
 let sd = +(process.env.SEME || 3); const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647, pick = a => a[R() * a.length | 0];
-const HZ = 72, CAM = 60, LAG = 35, WORK = +(process.env.WORK || 22), LIM = +(process.env.LIM || 90) * 1000, F = 868, W = 1280, H = 960;
+const HZ = 72, CAM = 60, LAG = 35, WORK = +(process.env.WORK || 22), LIM = +(process.env.LIM || 90) * 1000, F = 868, W = 1280, H = +(process.env.ALT || 1280);
 // telecamera -> testa come sul Quest 3
 const M4 = (x, y, z, t) => [...x, 0, ...y, 0, ...z, 0, ...t, 1], rx = (v, a) => C.rotAbout(v, [1, 0, 0], a), PITCH = 0.19;
 const camHead = M4(rx([1, 0, 0], -PITCH), rx([0, -1, 0], -PITCH), rx([0, 0, -1], -PITCH), [-0.032, -0.0125, -0.075]), mul4 = (a, b) => { const o = []; for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o.push([0, 1, 2, 3].reduce((s, k) => s + a[k * 4 + r] * b[c * 4 + k], 0)); return o; };
 const headAt = t => { const y = 0.05 * Math.sin(t / 1700), p = -0.42 + 0.03 * Math.sin(t / 1300), q = v => C.rotAbout(rx(v, p), [0, 1, 0], y); return M4(q([1, 0, 0]), q([0, 1, 0]), q([0, 0, 1]), [0.01 * Math.sin(t / 1100), 1.5, 0]); };
-let real = C.SOLVED; for (let i = 0; i < 20; i++) real = C.apply(real, pick(C.MOVES));
+// MEZZI=1: solo mezzi giri, fatti in due quarti con una pausa in mezzo, come li fa la persona sul Quest
+const HALF = !!process.env.MEZZI; let real = C.SOLVED; for (let i = 0; i < (HALF ? 9 : 20); i++) real = C.apply(real, pick(HALF ? C.MOVES.filter(m => m[1] === '2') : C.MOVES));
 const VIEW = [[-.55, .5, .08], [.9, .45, -.1], [2.45, -.55, .12], [-2.4, -.5, 0], [1.8, .5, .3], [.3, -1.05, .1]];
 let Rc = null, vi = 0, vt = 0, turn = null, idx = -1, doneAt = 0, late = [], lost = 0, looks = 0, far = [0, 9], st = {}, solveQ = null, lastRt = 0, resolved = null;
 const euler = ([y, p, r]) => [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v => C.rotAbout(rx(C.rotAbout(v, [0, 1, 0], y), p), [0, 0, 1], r)); // colonne
 const scene = []; // storia della posa e dello stato, per scattare con ritardo
 function world(t) {
   const want = euler(VIEW[vi % 6]); if (!Rc) Rc = want; const k = 1 - Math.exp(-(t - lastRt) / 130); lastRt = t; let c = Rc.map((a, i) => C.add(C.mul(a, 1 - k), want[i], k)); const x = C.norm(c[0]), y = C.norm(C.add(c[1], x, -C.dot(c[1], x))); Rc = [x, y, C.cross(x, y)];
-  let layer = null; if (turn) { const x = (t - turn.t) / turn.d; if (x >= 1) { real = C.apply(real, turn.m); doneAt = t; turn = null; } else if (x > 0) { const q = C.turns(turn.m); layer = { f: turn.m[0], ang: (q === 3 ? 1 : -q) * Math.PI / 2 * x }; } }
+  let layer = null; if (turn) { const x = (t - turn.t) / turn.d; if (x >= 1 && turn.pause !== undefined && !turn.second) { real = C.apply(real, turn.m[0]); turn = { m: turn.m[0], t: t + turn.pause, d: turn.d, second: true }; } else if (x >= 1) { real = C.apply(real, turn.m); doneAt = t; turn = null; } else if (x > 0) { const q = turn.pause !== undefined ? 1 : C.turns(turn.m); layer = { f: turn.m[0], ang: (q === 3 ? 1 : -q) * Math.PI / 2 * x }; } }
   scene.push({ t, R: Rc, p: [0.02 * Math.sin(t / 2300), 1.31 + 0.01 * Math.cos(t / 1900), -0.36], state: real, layer, head: headAt(t) }); if (scene.length > 40) scene.shift();
 }
 const work = [null, null]; let camT = 0, T0 = 1000, calc = 0, calcN = 0, frames = 0, jsMs = 0;
 (async () => {
+  if (HALF) { await sol.solve(JSON.stringify({ id: 1, state: real })); for (let i = 0; i < 50 && !sol.take(); i++) await new Promise(r => setImmediate(r)); inp[0] = T0; main.prova(real, JSON.parse(sol.take()).moves.trim().split(/\s+/)); st.mode = 'guide'; }
   for (let t = T0; t < T0 + LIM; t += 1000 / HZ) {
     world(t); inp[0] = t; inp.set(headAt(t), 2); inp[20] = 0; let shot = null;
     if (t - camT >= 1000 / CAM - 1) { camT = t; shot = scene.findLast(s => s.t <= t - LAG) || scene[0]; inp[20] = 1; inp[21] = shot.t; inp[18] = W; inp[19] = H; inp[38] = F; inp.set(shot.head, 22); inp.set(camHead, 41); }
@@ -39,7 +41,8 @@ const work = [null, null]; let camT = 0, T0 = 1000, calc = 0, calcN = 0, frames 
     if (s.mode === 'scan' && t - vt > 1400) { vi++; vt = t; }
     if (s.mode === 'guide') {
       if (st.mode !== 'guide') console.log(`facce lette e soluzione in ${((t - T0) / 1000).toFixed(1)} s, ${s.len} mosse, stato giusto: ${s.state === real}`);
-      if (s.idx !== idx) { if (doneAt) { late.push(t - doneAt); if (s.state !== real) lost++; } idx = s.idx; turn = { m: s.move, t: t + 500, d: 300 + R() * 300 }; doneAt = 0; looks = t; }
+      if (s.idx !== idx) { if (doneAt) { late.push(t - doneAt); if (s.state !== real) lost++; } idx = s.idx; if (turn) { /* la persona sta ancora girando */ } else if (real === s.state) { turn = { m: s.move, t: t + 500, d: 300 + R() * 300, pause: s.move[1] === '2' && (HALF || R() < 0.5) ? R() * 900 : undefined }; } doneAt = 0; looks = t; }
+      else if (!turn && s.state === real) { turn = { m: s.move, t: t + 300, d: 400 }; doneAt = 0; }
       else if (!turn && doneAt && t - Math.max(doneAt, looks) > 1500) { vi++; looks = t; if (process.env.DBG) console.log('cambio vista', s.move); }
     }
     st = s; if (s.mode === 'done') { resolved = t; break; }

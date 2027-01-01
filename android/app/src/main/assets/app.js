@@ -47,7 +47,7 @@ function found(faces, j, now) {
     const p = faces.flatMap(f => f.quad), x0 = Math.min(...p.map(q => q[0])), x1 = Math.max(...p.map(q => q[0])), y0 = Math.min(...p.map(q => q[1])), y1 = Math.max(...p.map(q => q[1])), s = Math.max(x1 - x0, y1 - y0) * 1.7;
     roi = { x: (x0 + x1 - s) / 2, y: (y0 + y1 - s) / 2, w: s, h: s, max: guide.mode === 'scan' ? SCAN : FOLLOW, min: 5 }; roiT = now;
   }
-  framing(faces, now);
+  framing(faces, now); watch(faces, j, now);
   const before = guide.canSee; let got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
   if (guide.mode === 'scan') {
     if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy)?.sort((a, b) => a.e - b.e)[0]; if (P) { anchor = M.pt(Q, mul(P.t, CUBIE)); anchorT = now; } }
@@ -69,6 +69,14 @@ function found(faces, j, now) {
   const x = norm(add(mul(cube.x, 1 - k), b.x, k)), y0 = add(mul(cube.y, 1 - k), b.y, k), y = norm(add(y0, x, -dot(x, y0)));
   cube = { x, y, z: cross(x, y), p: add(mul(cube.p, 1 - k), b.p, k), raw: b.p, seen: now, at: tcap, v };
 }
+// diario dei blocchi: se la mossa non arriva entro 4 secondi, ogni 2 secondi annota che cosa vede l'app
+let stall = { idx: -1, t: 0, n: 0, seen: 0, next: 0 };
+function watch(faces, j, now) {
+  if (guide.mode !== 'guide') { stall.idx = -1; return; } const k = `${guide.idx}/${guide.plan.length}`; if (stall.idx !== k) stall = { idx: k, t: now, n: 0, seen: 0, next: now + 4000 }; stall.n++; if (faces.length) stall.seen++; if (now < stall.next) return;
+  const r = v => v === undefined || v === null ? '-' : Math.round(v * 100) / 100, o = guide.observe(faces), m = guide.move, a = o && m ? guide.score(guide.state, o).cost : null, b = o && m ? guide.score(C.apply(guide.state, m), o).cost : null;
+  log(`fermo ${k} ${m} da ${Math.round((now - stall.t) / 1000)}s: con facce ${stall.seen}/${stall.n}, ora ${faces.map(f => f.n).join('+') || 0}, ${frameNow.text}, prima ${r(a)} dopo ${r(b)}, striscia fermo ${r(track.s)} giro ${r(track.t)} a ${r(track.th)} altro ${r(track.o)}, visibile ${guide.canSee} dubbio ${guide.doubt}, zona ${Math.round(j.roi.w)}, ${stats.cam}/${stats.hz}/${Math.round(stats.ms)}ms`); stall.n = stall.seen = 0; stall.next = now + 2000;
+}
+let track = {};
 const tracker = new self.Striscia.Tracker(); let live = null, camAt = null;
 const steer = (T, P) => { const o = M.pt(T, [0, 0, 0]), c = [0, 1, 2].map(j => add(M.pt(T, [P.m[0][j], P.m[1][j], P.m[2][j]]), o, -1)); return { m: [0, 1, 2].map(i => c.map(v => v[i])), t: mul(M.pt(T, mul(P.t, CUBIE)), 1 / CUBIE) }; };
 function question(Q) {
@@ -77,6 +85,7 @@ function question(Q) {
 }
 function strip(r, j, now) {
   if (!r?.still || !j.q || guide.mode !== 'guide' || j.q.state !== guide.state || j.q.move !== guide.move) return;
+  track = { s: r.still?.c, t: r.turn?.c, th: r.turn ? r.turn.th * 57.3 : null, o: r.other?.c };
   const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
 }
 guide.closest = (d, alts) => {
@@ -214,5 +223,6 @@ self.frame = () => {
 };
 // tornando dopo una pausa: si riparte da dove si era, con la posizione nuova
 self.resumed = () => { panel = null; cube = null; hist.length = 0; iso = null; posed = false; roi = null; startAt = 0; dirty = true; cubeKey = ''; for (let i = 0; i < 4; i++) work[i] = null; };
+self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); }; // solo per i test: salta la lettura delle facce
 self.stato = () => JSON.stringify({ mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
 };
