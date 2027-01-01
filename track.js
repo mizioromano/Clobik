@@ -71,6 +71,16 @@ function seeds(I, S, faces, own = 1) {
   if (out.length && Math.min(own, out[0].c) > 0.15) { for (const q of list) for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) go(q, u, v); out.sort((a, b) => a.c - b.c); } // riquadro spostato di una fila: una mano o lo sfondo contati come caselle
   return out.slice(0, own > 0.2 ? 3 : 2);
 }
+// Filo perso: tutte le sequenze di una o due mosse che potrebbero essere sfuggite, provate un po' per fotogramma
+const PATHS = []; for (const a of C.MOVES) PATHS.push([a]); for (const a of C.MOVES) for (const b of C.MOVES) if (a[0] !== b[0] && !(dot(FR[a[0]].n, FR[b[0]].n) < -0.5 && a[0] > b[0])) PATHS.push([a, b]);
+const CHUNK = 54;
+function hunt(I, state, faces, at) {
+  const poses = []; for (const d of faces.slice(0, 2)) if (d.n >= 7) for (const q of C.pose(d.quad, I.F, I.cx, I.cy) || []) for (const f of FACES) for (let k = 0; k < 4; k++) poses.push(C.cubePose(q, f, k)); if (!poses.length) return null;
+  const out = []; for (const i of at === 0 ? [-1, ...PATHS.keys()].slice(0, CHUNK + 1) : [...PATHS.keys()].slice(at, at + CHUNK)) {
+    let st = state; if (i >= 0) for (const m of PATHS[i]) st = C.apply(st, m); const S = digits(st); let c = 1, P = null; for (const p of poses) { const e = I.fit(p, S, null, 0); if (e < c) { c = e; P = p; } } out.push({ i, c, P });
+  }
+  out.sort((a, b) => a.c - b.c); return out.filter(x => x.P).slice(0, 4).map(x => { let st = state; if (x.i >= 0) for (const m of PATHS[x.i]) st = C.apply(st, m); return { i: x.i, c: refine(I, digits(st), { P: x.P, th: 0 }, null, 3, 1).c }; });
+}
 // Una richiesta per fotogramma. q: {state, move, still: {P}|null, turn: {P, th}|null, probe: faccia da provare}
 function analyse(I, faces, q) {
   const S = digits(q.state), r = {};
@@ -89,6 +99,7 @@ function analyse(I, faces, q) {
     const f = q.move[0], T = target(q.move); r.turn = layer(f, [15, -15, 35, -35, 60, -60, 90, -90, 180], q.turn);
     const low = Math.min(r.still.c, r.turn.c), s = low < 0.06 ? null : seeds(I, digits(C.apply(q.state, q.move)), faces, low)[0]; if (s && s.c < r.turn.c + 0.1) { const y = refine(I, S, { P: s.P, th: T }, f, 3, 1); if (y.c < r.turn.c - 0.03) r.turn = { ...y, seed: true }; }
   }
+  if (q.hunt !== undefined) r.hunt = hunt(I, q.state, faces, q.hunt);
   if (q.twist && r.turn) { const y = refine(I, S, q.twist, q.move[0], 3, 1); if (y.c < r.turn.c + 0.02 && y.c < r.still.c + 0.03) r.turn = { ...y, twist: true }; }
   if (r.turn && r.still) { // prova mirata: nella posa migliore, le sole caselle che la mossa cambia danno ragione al prima o al dopo?
     const A = S, B = digits(C.apply(q.state, q.move)), solo = A.map((x, i) => x !== B[i] ? 1 : 0), P = (r.turn.c < r.still.c ? r.turn : r.still).P, [a, n] = I.fit(P, A, null, 0, LOOSE, solo), [b] = I.fit(P, B, null, 0, LOOSE, solo); r.key = { a: n ? a / n : 0, b: n ? b / n : 0, n };
@@ -114,13 +125,14 @@ const spun = (P, n, a) => { const c = [0, 1, 2].map(j => { const e = [0, 0, 0]; 
 class Tracker {
   constructor() { this.reset(); }
   reset() { this.P = null; this.anchor = null; this.turn = null; this.others = []; this.next = 0; this.bad = 0; this.zs ||= []; this.mean ??= 0.1; this.restart(); }
-  restart() { this.turn = null; this.others = []; this.proof = 0; this.ends = 0; this.swept = -1e9; this.slow = 0; this.calm = 0; this.since = 0; this.stay = null; this.tie = 0; this.lead = 0; this.c = 1; }
+  restart() { this.turn = null; this.others = []; this.proof = 0; this.ends = 0; this.swept = -1e9; this.slow = 0; this.calm = 0; this.since = 0; this.stay = null; this.tie = 0; this.page = 0; this.found = []; this.guess = null; this.lead = 0; this.c = 1; }
   // cosa chiedere per il prossimo fotogramma. carry: porta una posa dal vecchio punto di vista della testa al nuovo
   ask(state, move, carry = P => P) {
     if (state !== this.state || move !== this.move) { this.state = state; this.move = move; this.restart(); }
     const mv = x => x && { ...x, P: carry(x.P) }, q = { state, move, still: this.P && { P: carry(this.P) }, turn: mv(this.turn), z0: this.zs.length > 2 ? this.zs.map(x => x.z).sort((a, b) => a - b)[this.zs.length >> 1] : 0 }; q.anchor = this.anchor && carry(this.anchor);
     if (move && this.P && q.anchor) { const n = FR[move[0]].n, a = twist(q.anchor, q.still.P, n); if (Math.abs(a) > 7 * RAD) q.twist = { P: spun(q.still.P, n, -a), th: a }; } // il cubo sembra girato attorno all'asse della mossa: forse gira solo la striscia
     if (this.c > 0.1 || this.others.length) { const l = [...FACES].filter(f => f !== move?.[0]); q.probe = this.others.map(mv); if (this.c > 0.1) { const f = l[this.next++ % l.length]; if (!q.probe.some(p => p.f === f)) q.probe.push({ f }); } if (!q.probe.length) delete q.probe; }
+    if (this.lost) q.hunt = this.page * CHUNK;
     return q;
   }
   // esito: { ok, P, layer: {f, th} | null, done: mossa finita | null }
@@ -129,6 +141,12 @@ class Tracker {
     if (r.z) this.zs.push({ z: r.z, t: now }); this.zs = this.zs.filter((x, i, a) => now - x.t < (i > a.length - 4 ? 4000 : 1200)).slice(-7);
     const s = r.still, t = r.turn, o = r.other, best = Math.min(s?.c ?? 1, t?.c ?? 1, o?.c ?? 1); this.c = Math.min(s?.c ?? 1, t?.c ?? 1);
     const w = Math.max(0.5, Math.min(3, (now - (this.last || now)) / 33)); this.last = now; this.mean += (Math.min(0.5, best) - this.mean) * 0.03 * w; if (this.mean > 0.2) this.lost = true; else if (this.mean < 0.16) this.lost = false; // visore lento: ogni lettura vale per il tempo che copre
+    if (!this.lost) { this.page = 0; this.found = []; this.guess = null; }
+    else if (r.hunt?.length && q.hunt === this.page * CHUNK) { // a giro completo: la spiegazione più corta, se è chiara e se regge per due giri
+      this.found.push(...r.hunt); if (++this.page * CHUNK >= PATHS.length) {
+        const len = x => x.i < 0 ? 0 : PATHS[x.i].length, l = this.found.sort((a, b) => a.c - b.c), good = l.filter(x => x.c < Math.min(0.14, l[0].c + 0.03)).sort((a, b) => len(a) - len(b) || a.c - b.c), x = good[0], clear = x && (good.length === 1 || len(good[1]) > len(x));
+        this.page = 0; this.found = []; if (!clear || x.i < 0) this.guess = null; else if (this.guess === x.i) { const path = PATHS[x.i]; this.mean = 0.1; this.lost = false; this.anchor = null; this.P = null; this.restart(); return { ok: false, P: null, layer: null, done: null, path }; } else this.guess = x.i;
+      } }
     if (best > 0.3) { this.badAt ||= now; if (++this.bad > 8 && now - this.badAt > 1300) this.reset(); return { ok: false, P: null, layer: null, done: null }; }
     this.bad = this.badAt = 0; const gain = t ? s.c - t.c : 0, T = t && target(move), end = t && Math.abs(wrap(t.th - T)) < 14 * RAD, speed = t && this.turn ? Math.abs(wrap(t.th - this.turn.th)) : 1; let done = null, layer = null;
     if (o && o.c < 0.24 && o.c < this.c - 0.04) this.others = [o]; else this.others = [];
