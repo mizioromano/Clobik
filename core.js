@@ -242,7 +242,7 @@ function detect(img, w, h, minSide = 6, info, edges = false) {
       comps.push({ x: cx, y: cy, n, a, b, c, fill });
     }
   });
-  const cs = comps.length > 130 ? comps.sort((p, q) => q.n - p.n).slice(0, 130) : comps;
+  buf.mine = blobs; const cs = comps.length > 130 ? comps.sort((p, q) => q.n - p.n).slice(0, 130) : comps;
   if (info) info.blobs = cs.map(c => [c.x, c.y]);
   const win = lattices(cs, S).map(b => sample(b, img, w, h, blobs)).filter(Boolean).sort((a, b) => b.val - a.val).slice(0, 30); let best = { v: 0, set: [] };
   // fra tutte le griglie possibili sceglie il gruppo di griglie che non si sovrappongono e spiega meglio l'immagine:
@@ -251,6 +251,69 @@ function detect(img, w, h, minSide = 6, info, edges = false) {
   const go = (from, set, v) => { if (v > best.v) best = { v, set }; if (set.length < 3) for (let i = from; i < win.length; i++) if (!set.some(j => clash[i][j])) go(i + 1, [...set, i], v + win[i].val); };
   go(0, [], 0);
   return best.set.map(i => { const { quad, rgb, ok, n, pts, H, rms, pen, sf, sh } = win[i]; return { quad, rgb, ok, n, pts, H, rms, pen, sf, sh }; }).sort((a, b) => b.n - a.n);
+}
+// Facce senza fessure visibili: caselle vicine dello stesso colore sono una macchia sola (cubo risolto o quasi). Qui la faccia si trova dal contorno.
+// Va chiamata subito dopo detect, di cui riusa le macchie. cam {F, cx, cy}: ottica nei pixel di img, serve a scartare i riquadri che non possono essere quadrati veri
+const area2 = p => p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - a[1] * b[0]; }, 0) / 2;
+function hull(pts) {
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]); const half = l => { const o = []; for (const p of l) { while (o.length > 1 && (o.at(-1)[0] - o.at(-2)[0]) * (p[1] - o.at(-2)[1]) - (o.at(-1)[1] - o.at(-2)[1]) * (p[0] - o.at(-2)[0]) <= 0) o.pop(); o.push(p); } o.pop(); return o; };
+  return [...half(pts), ...half([...pts].reverse())];
+}
+// quadrilatero che avvolge il contorno: toglie un lato alla volta, quello che prolungando i vicini aggiunge meno area. Un angolo di altro colore o smussato non conta
+function wrap4(poly) {
+  const p = poly.slice(); while (p.length > 4) {
+    let b = null; for (let i = 0; i < p.length; i++) {
+      const n = p.length, a = p[(i + n - 1) % n], c = p[i], d = p[(i + 1) % n], e = p[(i + 2) % n], ux = c[0] - a[0], uy = c[1] - a[1], vx = d[0] - e[0], vy = d[1] - e[1], k = ux * vy - uy * vx; if (k >= -1e-9) continue;
+      const t = ((e[0] - a[0]) * vy - (e[1] - a[1]) * vx) / k, x = [a[0] + ux * t, a[1] + uy * t], add = Math.abs((d[0] - c[0]) * (x[1] - c[1]) - (d[1] - c[1]) * (x[0] - c[0])) / 2; if (t < 1 || (b && add >= b.add)) continue; b = { i, x, add };
+    }
+    if (!b) return null; const j = (b.i + 1) % p.length; p[b.i] = b.x; p.splice(j, 1);
+  }
+  return p.length === 4 ? p : null;
+}
+function outline(img, w, h, cam, minSide = 5, have = []) { // have: facce già trovate, da non ripetere
+  const N = w * h, out = [], seen = [];
+  for (const l of [1, 2, 3, 0]) { if (out.some(f => f.val > 9.7)) break; // già trovata bene
+    const L = buf.lab[l], up = buf.root[l], box = new Map(); // estremi di ogni macchia, riga per riga
+    const big = []; buf.mine[l].forEach((n, id) => { if (id && up[id] === id && n > minSide * minSide * 0.8 && n < N * 0.6) big.push([id, n]); });
+    big.sort((a, b) => b[1] - a[1]).slice(0, 40).forEach(([id, n]) => box.set(id, { id, n, pts: [], edge: 0 }));
+    for (let y = 1; y < h - 1; y++) { let last = 0; for (let x = 1; x < w - 1; x++) { const q = L[y * w + x]; if (q === last) continue; const end = last && box.get(up[last]); if (end) end.b = x - 1; last = q; const o = q && box.get(up[q]); if (o) { if (o.y !== y) { if (o.y) o.pts.push([o.a, o.y], [o.b, o.y]); o.y = y; o.a = x; if (x < 3 || y < 3 || y > h - 4) o.edge++; } o.b = x; } } const end = last && box.get(up[last]); if (end) { end.b = w - 2; end.edge++; } }
+    for (const o of box.values()) if (o.y) o.pts.push([o.a, o.y], [o.b, o.y]);
+    const bl = []; for (const o of box.values()) { if (o.edge > 2) continue; o.hull = hull(o.pts); if (o.hull.length < 3) continue; o.area = area2(o.hull); o.c = o.hull.reduce((s, p) => [s[0] + p[0] / o.hull.length, s[1] + p[1] / o.hull.length], [0, 0]); bl.push(o); } bl.length = Math.min(bl.length, 24);
+    const tried = new Set(), test = set => {
+      const key = set.map(o => o.id).sort((a, b) => a - b).join(); if (tried.has(key)) return; tried.add(key);
+      const n = set.reduce((s, o) => s + o.n, 0), H = set.length > 1 ? hull(set.flatMap(o => o.hull)) : set[0].hull, A = area2(H); if (n < A * 0.66 || A < minSide * minSide * 8) return;
+      const q = wrap4(H); if (!q || area2(q) > A * 1.3) return; const f = face(img, w, h, q, cam); if (f && !seen.some(s => Math.hypot(s[0] - f.mid[0], s[1] - f.mid[1]) < 3 && s[2] >= f.val)) { seen.push([...f.mid, f.val]); out.push(f); }
+    };
+    // una macchia, poi i gruppi di macchie vicine che insieme riempiono un riquadro
+    for (const o of bl) { let set = [o]; test(set); const r = Math.sqrt(o.area), near = bl.filter(q => q !== o && Math.hypot(q.c[0] - o.c[0], q.c[1] - o.c[1]) < r * 2.2 + Math.sqrt(q.area) * 0.8).sort((p, q) => Math.hypot(p.c[0] - o.c[0], p.c[1] - o.c[1]) - Math.hypot(q.c[0] - o.c[0], q.c[1] - o.c[1])).slice(0, 8);
+      for (const a of near) { test([o, a]); for (const b of near) if (b.id > a.id) test([o, a, b]); }
+      for (let k = 0; k < 7; k++) { let best = null; for (const q of near) { if (set.includes(q)) continue; const s = [...set, q], H = hull(s.flatMap(z => z.hull)), fill = s.reduce((t, z) => t + z.n, 0) / area2(H); if (!best || fill > best.fill) best = { q, fill }; } if (!best || best.fill < 0.6) break; set = [...set, best.q]; test(set); } }
+  }
+  out.sort((a, b) => b.val - a.val); const centre = q => q.reduce((s, p) => [s[0] + p[0] / 4, s[1] + p[1] / 4], [0, 0]), got = have.map(f => ({ quad: f.quad, mid: centre(f.quad) })), old = got.length; for (const f of out) if (got.length < 3 && !got.some(g => inQuad(g.quad, f.mid) || inQuad(f.quad, g.mid))) got.push(f);
+  return got.slice(old);
+}
+// quanto il riquadro si scosta da un quadrato vero visto in prospettiva, rispetto al suo lato
+const skew = (quad, cam) => { const P = pose(quad, cam.F, cam.cx, cam.cy), per = quad.reduce((s, p, i) => s + Math.hypot(p[0] - quad[(i + 1) % 4][0], p[1] - quad[(i + 1) % 4][1]), 0) / 4; return P ? Math.sqrt(Math.min(...P.map(p => p.e)) / 4) / per : 1; };
+const inQuad = (q, p) => q.every((a, i) => { const b = q[(i + 1) % 4]; return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0; });
+// il riquadro è una faccia del cubo? Deve essere un quadrato visto in prospettiva, con nove caselle a tinta unita e, dove quattro caselle uguali si toccano, il puntino scuro
+function face(img, w, h, q, cam) {
+  const c = q.reduce((s, p) => [s[0] + p[0] / 4, s[1] + p[1] / 4], [0, 0]), per = q.reduce((s, p, i) => s + Math.hypot(p[0] - q[(i + 1) % 4][0], p[1] - q[(i + 1) % 4][1]), 0) / 4, k = 1 + 2.6 / per; q = q.map(p => [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k]); // le macchie finiscono poco prima del bordo vero
+  const lens = q.map((p, i) => Math.hypot(p[0] - q[(i + 1) % 4][0], p[1] - q[(i + 1) % 4][1])); if (Math.min(...lens) < 12 || Math.min(...lens) < Math.max(...lens) * 0.3) return null;
+  let s0 = 0; for (let i = 1; i < 4; i++) if (q[i][0] + q[i][1] < q[s0][0] + q[s0][1]) s0 = i; const quad = [0, 1, 2, 3].map(i => q[(s0 + i) % 4]);
+  const H = fitH(PL.map(([u, v], i) => ({ u, v, x: quad[i][0], y: quad[i][1] })), 1e-9); if (!H) return null;
+  const rgb = [], ok = [], labs9 = []; let n = 0;
+  for (let r = -1; r < 2; r++) for (let u = -1; u < 2; u++) {
+    const a = []; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const [x, y] = project(H, u + i * 0.15, r + j * 0.15), X = Math.round(x), Y = Math.round(y); if (X < 0 || Y < 0 || X >= w || Y >= h) return null; const o = (Y * w + X) * 4; a.push([img[o], img[o + 1], img[o + 2]]); }
+    const m = [0, 1, 2].map(j => a.map(p => p[j]).sort((x, y) => x - y)[a.length >> 1]), top = Math.max(...m, 30), same = a.filter(p => Math.max(Math.abs(p[0] - m[0]), Math.abs(p[1] - m[1]), Math.abs(p[2] - m[2])) < top * 0.17).length, L = lab(m), good = same >= 21 && !unclear(L, REFLAB); rgb.push(m); labs9.push(L); ok.push(good); if (good) n++; if (rgb.length - n > 1) return null; // prima i colori, che costano poco, poi la posa
+  }
+  if (n < 8 || !ok[4]) return null;
+  const P = pose(quad, cam.F, cam.cx, cam.cy); if (!P) return null; const e = Math.sqrt(Math.min(...P.map(p => p.e)) / 4) / per; if (!(e < 0.022)) return null; const z = P[0].t[2]; if (z < 7 || z > 48) return null;
+  let dots = 0, seen = 0, step = 0; for (const [r, u] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+    const ids = [r * 3 + u, r * 3 + u + 1, r * 3 + u + 3, r * 3 + u + 4]; if (ids.some(i => dist(labs9[i], labs9[ids[0]]) > 7)) { step++; continue; }
+    const [x, y] = project(H, u - 0.5, r - 0.5), X = Math.round(x), Y = Math.round(y), lum = o => img[o] + img[o + 1] + img[o + 2]; let low = 1e9; const R = per > 60 ? 2 : 1; for (let i = -R; i <= R; i++) for (let j = -R; j <= R; j++) low = Math.min(low, lum(((Y + j) * w + X + i) * 4));
+    const ref = ids.reduce((s, i) => s + rgb[i][0] + rgb[i][1] + rgb[i][2], 0) / 4; seen++; dots += Math.min(1, Math.max(0, 1 - low / ref) / 0.1); }
+  if (seen && dots / seen < (step ? 0.5 : 0.75)) return null;
+  return { quad, rgb, ok, n, pts: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => { const [x, y] = project(H, u, v); return { u, v, x, y }; }), H, rms: e, pen: 0, sf: 0, sh: 0, mid: c, val: n + dots / 4 + step / 4 - e * 30 };
 }
 // griglie 3x3 fra le macchie trovate, le migliori prima. Due o più caselle vicine dello stesso colore possono formare una macchia sola.
 function lattices(cs, S) {
@@ -459,5 +522,5 @@ function sides(quad, F, cx, cy, at) {
 }
 const visibleFrom = (a, b, f) => { const l = VIEW[f][0].map(i => b[i]); return match(a, l, l.map(() => true), f).miss > 1; };
 
-root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
+root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, outline, skew, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
 })(typeof self !== 'undefined' ? self : globalThis);
