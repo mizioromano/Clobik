@@ -15,7 +15,8 @@ let events = [], dirty = true; const emit = e => events.push(e), beep = (...f) =
 const jobs = new Map(); let nj = 0;
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { jobs.set(++nj, [ok, no]); emit({ solve: { id: nj, state } }); });
 self.solved = json => { const d = JSON.parse(json), j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
-const guide = new self.Guide(solve, ev => { dirty = true; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
+let asked = null; // mossa chiesta prima dell'evento
+const guide = new self.Guide(solve, ev => { dirty = true; const half = ev === 'fix' && asked && C.turns(asked) === 2 && /^Continua/.test(guide.note); asked = guide?.move; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => half ? beep(988) : beep(330, 262), retry: () => beep(262) })[ev]?.(); });
 
 // ---- riconoscimento ----
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, age: 0 }, tally = { t: 0, cam: 0, det: 0 };
@@ -240,6 +241,7 @@ self.frame = () => {
 };
 // tornando dopo una pausa: si riparte da dove si era, con la posizione nuova
 self.resumed = () => { panel = null; cube = null; hist.length = 0; iso = null; posed = false; roi = null; startAt = 0; dirty = true; cubeKey = ''; for (let i = 0; i < 4; i++) work[i] = null; };
-self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); }; // solo per i test: salta la lettura delle facce
+self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); asked = guide.move; }; // solo per i test: salta la lettura delle facce
+self.fatta = m => guide.track({ done: m }, clock); // solo per i test: mossa riconosciuta
 self.stato = () => JSON.stringify({ mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
 };
