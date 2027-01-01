@@ -85,7 +85,7 @@ class Guide {
   }
   // applica una mossa allo stato e agli errori accumulati per casella
   turn(m) { const id = C.apply(String.fromCharCode(...Array(54).keys()), m); this.err = [...id].map(c => this.err[c.charCodeAt(0)]); }
-  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.mute = performance.now() + 150; }
+  settle() { this.sure = 0; this.contraAt = this.contraN = this.oddAt = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.mute = performance.now() + 150; }
   next(auto) {
     if (this.mode !== 'guide') return;
     this.turn(this.plan[this.idx]); this.state = C.apply(this.state, this.plan[this.idx++]); this.note = '';
@@ -185,7 +185,7 @@ class Guide {
     if (this.mode !== 'guide' && this.mode !== 'done') return; // anche a cubo finito: se l'ultima mossa non era stata fatta davvero, torna indietro
     if (o.done) return o.done === this.move ? this.next(true) : this.resync({ path: [o.done], state: C.apply(this.state, o.done) });
     // se l'immagine non torna da un po', lo stato creduto è sbagliato: lascia decidere al confronto delle facce, che sa risalire a più mosse
-    if (o.ok && o.sure !== false) { this.lock = now + 250; this.agree = this.rolled = 0; this.bad = []; this.badAt = 0; this.guess = null; this.still = !!o.still; if (this.doubt) { this.doubt = false; this.onChange('cover'); } }
+    if (o.ok && o.sure !== false && !(this.oddAt && now - this.oddAt > 1000)) { this.lock = now + 250; this.agree = this.rolled = 0; this.bad = []; this.badAt = 0; this.guess = null; this.still = !!o.still; if (this.doubt) { this.doubt = false; this.onChange('cover'); } }
   }
   // caselle che continuano a non tornare: la lettura iniziale era sbagliata
   check(a, o) {
@@ -210,7 +210,11 @@ class Guide {
     if (near && (near.pro > 1 || near.con > 1 || Math.abs(near.gain) > 0.8)) gain += Math.max(-1.5, Math.min(near.pro > 1 && !near.con ? 1.2 : 0.8, near.gain));
     // da qui la mossa si vedrebbe? Lo dice la geometria, sulle facce che ora si leggono
     if (after) { const v = this.state === this.seenState ? this.vis : 0.5, see = this.shows(o, pick.alts[0], this.state, after) ? 1 : 0; this.seenState = this.state; this.vis = v + (see - v) * 0.12; if (this.vis > 0.55) this.canSee = true; else if (this.vis < 0.2) this.canSee = false; }
-    if (now < this.lock) { if (this.still && a.cost <= b.cost && this.check(a, o)) return []; return out; }
+    // I colori letti sulle facce valgono più di un inseguimento che si crede sicuro: può aver trovato una posa che spiega una faccia sola e ignora le altre.
+    // Se per mezzo secondo tornano con la mossa fatta e non con quella da fare, la mossa c'è; se non tornano con nessuna delle due, si riallinea.
+    if (now < this.lock && after && o.cells >= 8 && b.cost < 0.6 && a.cost - b.cost >= 1.4) { this.contraAt ||= now; if (++this.contraN >= 6 && now - this.contraAt >= 450) { this.next(true); return out; } } else if (a.cost <= b.cost) this.contraAt = this.contraN = 0;
+    if (o.cells >= 8 && a.cost > limit && b.cost > limit) this.oddAt ||= now; else this.oddAt = 0;
+    if (now < this.lock && !(this.oddAt && now - this.oddAt > 1000)) { if (this.still && a.cost <= b.cost && this.check(a, o)) return []; return out; }
     // La faccia che si gira è proprio quella di fronte: i suoi colori ruotano come se girasse tutto il cubo. Se la presa non è cambiata, è la mossa.
     const w0 = pick.alts[0], q0 = o.seen[0].d.quad, ang = Math.atan2(q0[1][1] - q0[0][1], q0[1][0] - q0[0][0]), one = a.alts.length === 1 && a.cost <= limit;
     if (after && Math.abs(gain) < 0.7 && this.hold && this.hold.n >= 6 && w0.f === this.move[0] && this.hold.f === w0.f && Math.abs(ang - this.hold.ang) < 0.45 && a.alts.every(x => x.k !== this.hold.k) && b.cost <= limit && b.alts.some(x => x.f === this.hold.f && x.k === this.hold.k)) {

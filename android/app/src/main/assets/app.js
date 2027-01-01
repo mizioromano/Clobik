@@ -40,7 +40,7 @@ self.result = (slot, json, ms) => {
 // ---- pose ----
 const hist = []; let head = null;
 function headSpeed() { const a = hist[Math.max(0, hist.length - 8)], b = hist.at(-1); if (!a || b.t <= a.t) return 0; return Math.acos(Math.max(-1, Math.min(1, a.m[8] * b.m[8] + a.m[9] * b.m[9] + a.m[10] * b.m[10]))) / (b.t - a.t) * 1000; }
-let cube = null, anchor = null, anchorT = 0, camWorld = null;
+let leap = 0, cube = null, anchor = null, anchorT = 0, camWorld = null;
 function found(faces, j, now) {
   const cx = W / 2, cy = H / 2, Q = camWorld = j.Q, tcap = j.shot;
   if (faces.length) {
@@ -50,7 +50,7 @@ function found(faces, j, now) {
   framing(faces, now); watch(faces, j, now);
   const before = guide.canSee; let got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
   if (guide.mode === 'scan') {
-    if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy)?.sort((a, b) => a.e - b.e)[0]; if (P) { anchor = M.pt(Q, mul(P.t, CUBIE)); anchorT = now; } }
+    if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy)?.sort((a, b) => a.e - b.e)[0]; if (P) { const a = M.pt(Q, mul(P.t, CUBIE)), far = Math.hypot(...add(a, col(Q, 3), -1)); if (far > 0.12 && far < 0.85) { anchor = a; anchorT = now; } } }
     cube = null; return;
   }
   const lead = live && live.t === now && live; if (!got?.length && !lead) return;
@@ -61,6 +61,8 @@ function found(faces, j, now) {
   if (!cs.length) return;
   const near = c => cube ? dot(c.x, cube.x) + dot(c.y, cube.y) + dot(c.z, cube.z) : 0;
   let b = cs[0]; if (cs[1] && cs[1].rms < cs[0].rms * 1.7 + 0.15 && near(cs[1]) > near(cs[0])) b = cs[1];
+  const far = Math.hypot(...add(b.p, col(Q, 3), -1)); if (far < 0.12 || far > 0.85) return; // più lontano delle braccia: lettura sbagliata
+  if (cube && now - cube.seen < 500 && Math.hypot(...add(b.p, cube.p, -1)) > 0.07) { if (!leap || now - leap > 1000) leap = now; if (now - leap < 250) { cube.seen = now; return; } } leap = 0; // uno scatto improvviso vale solo se dura
   anchor = b.p; anchorT = now;
   if (!cube || now - cube.seen > 500) { cube = { ...b, seen: now, at: tcap, v: [0, 0, 0] }; return; }
   if (headSpeed() > 1.2) { cube.seen = now; return; }
@@ -80,13 +82,14 @@ let track = {};
 const tracker = new self.Striscia.Tracker(); let live = null, camAt = null;
 const steer = (T, P) => { const o = M.pt(T, [0, 0, 0]), c = [0, 1, 2].map(j => add(M.pt(T, [P.m[0][j], P.m[1][j], P.m[2][j]]), o, -1)); return { m: [0, 1, 2].map(i => c.map(v => v[i])), t: mul(M.pt(T, mul(P.t, CUBIE)), 1 / CUBIE) }; };
 function question(Q) {
-  if (guide.mode !== 'guide' || !guide.move || !guide.means) { tracker.reset(); live = null; return {}; }
+  if (!['guide', 'done'].includes(guide.mode) || !guide.means) { tracker.reset(); live = null; return {}; }
   const T = camAt && M.mul(M.inv(Q), camAt), q = tracker.ask(guide.state, guide.move, T ? P => steer(T, P) : undefined); q.means = guide.means; if (stats.ms > 45 && jobId % 2) delete q.probe; return { q };
 }
 function strip(r, j, now) {
-  if (!r?.still || !j.q || guide.mode !== 'guide' || j.q.state !== guide.state || j.q.move !== guide.move) return;
+  if (!r?.still || !j.q || j.q.state !== guide.state || j.q.move !== guide.move) return;
   track = { s: r.still?.c, t: r.turn?.c, th: r.turn ? r.turn.th * 57.3 : null, o: r.other?.c };
   const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
+  if (live?.t === now) { const { t } = o.P, s = Math.min(W, F * 7.4 / t[2]); roi = { x: F * t[0] / t[2] + W / 2 - s / 2, y: F * t[1] / t[2] + H / 2 - s / 2, w: s, h: s, max: FOLLOW, min: 5 }; roiT = now; } // continua a guardare lì anche se le mani coprono le facce
 }
 guide.closest = (d, alts) => {
   if (!cube || clock - cube.seen > 1500 || !camWorld) return alts[0];
