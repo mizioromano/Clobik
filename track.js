@@ -173,8 +173,8 @@ class Tracker {
     // riferimento per il resto del cubo: segue piano, e si ferma mentre la striscia potrebbe girare
     // prova lenta: poche caselle visibili, ma per molti fotogrammi di fila danno ragione al dopo
     if (!done && t && move && r.key && !this.others.length && best < 0.24) { const k = r.key, d = k.a - k.b, good = Math.min(k.a, k.b) < 0.3 && k.n > 0.8;
-      if (good && d > 0.25 && end && gain > -0.01) this.slow += w * Math.min(1, d) * Math.min(2, k.n) / 2; else if (good && d < -0.15) this.slow = Math.max(0, this.slow - 1.5); else this.slow = Math.max(0, this.slow - 0.1);
-      if (this.slow > 5) done = move; }
+      if (good && d > 0.25 && end && gain > -0.01) this.slow += w * Math.min(1, d) * Math.min(2, k.n) / 2; else if (good && d < -0.15 || !end && gain > 0.03 && t.c < 0.08) this.slow = Math.max(0, this.slow - 1.5); /* strato visto bene a un altro angolo: la mossa non è finita, anche se una lettura storta ogni tanto dice di sì */ else this.slow = Math.max(0, this.slow - 0.1);
+      if (this.slow > 5 && end) done = move; }
     const n = move && FR[move[0]].n, a = this.anchor && n ? twist(this.anchor, s.P, n) : 0;
     if (Math.abs(a) < 15 * RAD) this.hang = now;
     if (!this.anchor || !n || gain < -0.03 || now - this.hang > 4000) { this.anchor = s.P; this.hang = now; } else if (!layer) this.anchor = spun(s.P, n, -a * (Math.abs(a) > 15 * RAD ? 1 : Math.abs(a) > 7 * RAD ? 0.95 : 0.85));
