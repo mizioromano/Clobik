@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' }
+// La firma sta fuori dal repository: firma.properties (store, password, alias) accanto a questo progetto.
+def firma = new Properties(), firmaFile = rootProject.file('firma.properties')
+if (firmaFile.exists()) firmaFile.withInputStream { firma.load(it) }
+// Riconoscimento, guida e soluzione sono gli stessi file della versione web, copiati a ogni compilazione.
+def web = tasks.register('copiaLogicaWeb', Sync) {
+  from(rootProject.file('..')) { include 'core.js', 'track.js', 'guide.js', 'scene.js', 'cube.js', 'solve.js', 'detector-worker.js', 'solver-worker.js' }
+  into layout.buildDirectory.dir('web/js')
+}
+android {
+  namespace 'it.mizio.clobik'
+  compileSdk 34
+  ndkVersion '27.2.12479018'
+  defaultConfig {
+    applicationId 'it.mizio.clobik'
+    minSdk 32
+    targetSdk 34
+    versionCode 1
+    versionName '1.0'
+    ndk { abiFilters 'arm64-v8a' }
+    externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared' } }
+  }
+  buildFeatures { prefab true }
+  packaging { jniLibs { useLegacyPackaging true } } // librerie compresse: V8 da solo pesa 60 MB
+  externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+  sourceSets { main { assets.srcDirs += layout.buildDirectory.dir('web').get().asFile } }
+  signingConfigs { if (firmaFile.exists()) release { storeFile file(firma.store); storePassword firma.password; keyAlias firma.alias; keyPassword firma.password } }
+  buildTypes { release { minifyEnabled false; if (firmaFile.exists()) signingConfig signingConfigs.release } }
+}
+tasks.named('preBuild') { dependsOn web }
+dependencies {
+  implementation 'org.khronos.openxr:openxr_loader_for_android:1.1.67'
+  implementation 'com.caoccao.javet:javet-v8-android:6.0.5'
+}

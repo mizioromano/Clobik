@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(clobik CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(OpenXR REQUIRED CONFIG)
+add_library(clobik SHARED xr.cpp)
+target_compile_options(clobik PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
+target_link_libraries(clobik OpenXR::openxr_loader android log EGL GLESv3)
+target_link_options(clobik PRIVATE -Wl,-z,max-page-size=16384)
