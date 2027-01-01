@@ -79,7 +79,7 @@ function hunt(I, state, faces, at) {
   const out = []; for (const i of at === 0 ? [-1, ...PATHS.keys()].slice(0, CHUNK + 1) : [...PATHS.keys()].slice(at, at + CHUNK)) {
     let st = state; if (i >= 0) for (const m of PATHS[i]) st = C.apply(st, m); const S = digits(st); let c = 1, P = null; for (const p of poses) { const e = I.fit(p, S, null, 0); if (e < c) { c = e; P = p; } } out.push({ i, c, P });
   }
-  out.sort((a, b) => a.c - b.c); return out.slice(0, 4).map(x => { let st = state; if (x.i >= 0) for (const m of PATHS[x.i]) st = C.apply(st, m); return { i: x.i, c: refine(I, digits(st), { P: x.P, th: 0 }, null, 3, 1).c }; });
+  out.sort((a, b) => a.c - b.c); return out.filter(x => x.P).slice(0, 4).map(x => { let st = state; if (x.i >= 0) for (const m of PATHS[x.i]) st = C.apply(st, m); return { i: x.i, c: refine(I, digits(st), { P: x.P, th: 0 }, null, 3, 1).c }; });
 }
 // Una richiesta per fotogramma. q: {state, move, still: {P}|null, turn: {P, th}|null, probe: faccia da provare}
 function analyse(I, faces, q) {
@@ -142,7 +142,7 @@ class Tracker {
     const s = r.still, t = r.turn, o = r.other, best = Math.min(s?.c ?? 1, t?.c ?? 1, o?.c ?? 1); this.c = Math.min(s?.c ?? 1, t?.c ?? 1);
     const w = Math.max(0.5, Math.min(3, (now - (this.last || now)) / 33)); this.last = now; this.mean += (Math.min(0.5, best) - this.mean) * 0.03 * w; if (this.mean > 0.2) this.lost = true; else if (this.mean < 0.16) this.lost = false; // visore lento: ogni lettura vale per il tempo che copre
     if (!this.lost) { this.page = 0; this.found = []; this.guess = null; }
-    else if (r.hunt && q.hunt === this.page * CHUNK) { // a giro completo: la spiegazione più corta, se è chiara e se regge per due giri
+    else if (r.hunt?.length && q.hunt === this.page * CHUNK) { // a giro completo: la spiegazione più corta, se è chiara e se regge per due giri
       this.found.push(...r.hunt); if (++this.page * CHUNK >= PATHS.length) {
         const len = x => x.i < 0 ? 0 : PATHS[x.i].length, l = this.found.sort((a, b) => a.c - b.c), good = l.filter(x => x.c < Math.min(0.14, l[0].c + 0.03)).sort((a, b) => len(a) - len(b) || a.c - b.c), x = good[0], clear = x && (good.length === 1 || len(good[1]) > len(x));
         this.page = 0; this.found = []; if (!clear || x.i < 0) this.guess = null; else if (this.guess === x.i) { const path = PATHS[x.i]; this.mean = 0.1; this.lost = false; this.anchor = null; this.P = null; this.restart(); return { ok: false, P: null, layer: null, done: null, path }; } else this.guess = x.i;

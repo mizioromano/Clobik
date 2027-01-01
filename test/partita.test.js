@@ -2,7 +2,7 @@
 require('../core.js'); require('../track.js'); require('../guide.js'); const { shoot } = require('./scena.js'), C = globalThis.Cubo, S = globalThis.Striscia, RAD = S.RAD;
 let sd = +(process.env.SEME || 3); const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647, pick = a => a[R() * a.length | 0];
 let clock = 1000; const real0 = performance.now.bind(performance); performance.now = () => clock;
-const F = 868, cx = 640, cy = 480, SZ = 200, FE = F * +(process.env.FOC || 1.04), DT = 1000 / +(process.env.HZ || 30), MOVES = +(process.env.N || 20), LOG = process.env.DBG, STACCO = +(process.env.STACCO || 0);
+const F = 868, cx = 640, cy = 480, SZ = 200, FE = F * +(process.env.FOC || 1.04), DT = 1000 / +(process.env.HZ || 30), MOVES = +(process.env.N || 20), LOG = process.env.DBG, MEZZI = +(process.env.MEZZI || 0), STACCO = +(process.env.STACCO || 0);
 const rotate = (P, ax, a) => { const c = [0, 1, 2].map(j => C.rotAbout([P.m[0][j], P.m[1][j], P.m[2][j]], ax, a)); return { m: [0, 1, 2].map(i => c.map(q => q[i])), t: P.t }; };
 const err = (A, B) => Math.acos(Math.max(-1, Math.min(1, ([0, 1, 2].reduce((q, i) => q + C.dot(A.m[i], B.m[i]), 0) - 1) / 2))) / RAD;
 const ortho = m => { const x = C.norm([m[0][0], m[1][0], m[2][0]]), y0 = [m[0][1], m[1][1], m[2][1]], y = C.norm(C.add(y0, x, -C.dot(x, y0))), z = C.cross(x, y); return [0, 1, 2].map(i => [x[i], y[i], z[i]]); };
@@ -10,7 +10,7 @@ function pose(face) { // presa a tre quarti, con una faccia a caso verso chi gua
   let P = C.cubePose({ r1: [1, 0, 0], r2: [0, 1, 0], r3: [0, 0, 1], t: [0, 0, 0] }, face || pick([...C.FACES]), R() * 4 | 0); P = rotate(P, [0, 1, 0], 1.3 * (R() - 0.5)); P = rotate(P, [1, 0, 0], -0.1 - R() * 0.7); P = rotate(P, [0, 0, 1], (R() - 0.5) * 0.6); return P;
 }
 (async () => {
-  let state = C.SOLVED; const back = []; for (let i = 0; i < MOVES; i++) { let m; do m = pick(C.MOVES); while (back.length && m[0] === back[0][0]); state = C.apply(state, m); back.unshift(C.makeMove(m[0], -C.turns(m))); }
+  let state = C.SOLVED; const back = []; for (let i = 0; i < MOVES; i++) { let m; do m = pick(MEZZI ? C.MOVES.filter(m => m[1] === '2') : C.MOVES); while (back.length && m[0] === back[0][0]); state = C.apply(state, m); back.unshift(C.makeMove(m[0], -C.turns(m))); }
   const g = new globalThis.Guide(async () => [], () => { }); g.mode = 'guide'; g.state = state; g.plan = back; g.idx = 0; g.means = Object.fromEntries([...C.FACES].map(f => [f, C.REFLAB[f].map(x => x + (R() - 0.5) * 8)])); g.settle();
   const tr = new S.Tracker(), Posa = S.Posa && new S.Posa(); let rest = state, cur = pose(), goal = cur, t = [0, 0, 20], turn = null, next = clock + 1000, done = null, holdT = 0, grip = [], out = 0, moves = 0, tries = 0, wrong = 0, resets = 0, ms = 0, frames = 0, last = '', jumps = 0, zmax = 0, zmin = 9, zn = 0, off = 0, offN = 0, zl = 0, queue = [], desync = 0, back0 = 0, how = '', lastShow = 0; const waits = [], lost = [];
   const regrip = () => { grip = [-1, 1].flatMap(sg => [0, 1, 2, 3].slice(0, 2 + R() * 2.5).map(i => ({ p: [cur.m[0], cur.m[1], cur.m[2]].reduce((o, r, j) => C.add(o, r, [sg * (1.25 + R() * 0.6), i * 0.8 - 1.1 + R() * 0.4, -1 - R() * 0.8][j]), [0, 0, 0]), r: 0.42 + R() * 0.25 }))); }; regrip();
@@ -21,13 +21,13 @@ function pose(face) { // presa a tre quarti, con una faccia a caso verso chi gua
     if (!turn && !done && clock > next && g.move && !g.doubt) {
       const see = C.CELLS.filter((c, i) => S.LAY[g.move[0]][i] && -(cur.m[2][0] * c.n[0] + cur.m[2][1] * c.n[1] + cur.m[2][2] * c.n[2]) > 0.3).length;
       if (see < 3) { if (goal === cur || err(goal, cur) < 5) goal = pose(R() < 0.5 ? g.move[0] : null); next = clock + 400; }
-      else { const d = C.turns(g.move) === 2 ? 1.6 : 1; turn = { m: g.move, t: clock, d: d * (180 + R() * 420) }; moves++; }
+      else { const d = C.turns(g.move) === 2 ? 1.6 : 1; turn = { m: g.move, t: clock, d: d * (180 + R() * 420) * (MEZZI ? 2 : 1), pause: MEZZI && C.turns(g.move) === 2 }; moves++; }
     }
     if (g.mode === 'done' && rest !== C.SOLVED && !turn && clock > next + 1500) { goal = pose(); next = clock; } // «risolto» ma non è vero: la persona guarda il cubo
     // l'app perde il filo: il cubo vero è avanti di qualche mossa che lei non ha visto. Quanto ci mette a riprendersi?
     if (STACCO && !turn && !done && !desync && clock > 4000 && g.mode === 'guide') { let l = ''; for (let i = 0; i < STACCO; i++) { let m; do m = pick(C.MOVES); while (m[0] === l); l = m[0]; rest = C.apply(rest, m); } desync = clock; }
     if (desync > 0 && !back0) { if (g.state === rest || g.mode === 'scan') { back0 = clock - desync; how = g.mode === 'scan' ? 'rilettura' : 'da sola'; break; } if (clock - lastShow > 1500) { goal = pose(); lastShow = clock; } next = clock + 500; if (clock - desync > 40000) { how = 'MAI'; break; } }
-    const x = turn ? Math.min(1, (clock - turn.t) / turn.d) : 0, e = x * x * (3 - 2 * x); let layer = e ? { f: turn.m[0], ang: S.target(turn.m) * e } : null;
+    const x = turn ? Math.min(1, (clock - turn.t) / turn.d) : 0, y0 = turn?.pause ? (x < 0.3 ? x / 0.6 : x < 0.7 ? 0.5 : 0.5 + (x - 0.7) / 0.6) : x, e = y0 * y0 * (3 - 2 * y0); let layer = e ? { f: turn.m[0], ang: S.target(turn.m) * e } : null;
     if (turn && x >= 1) { rest = C.apply(rest, turn.m); done = { m: turn.m, t: clock }; turn = null; layer = null; tries = 0; if (R() < 0.4) goal = pose(); if (R() < 0.07) out = clock + 500 + R() * 700; }
     if (done && g.state === rest) { waits.push(clock - done.t); if (clock - done.t > 1500) lost.push(done.m + ' ' + Math.round(clock - done.t)); done = null; next = clock + 250 + R() * 900; if (R() < 0.3) { goal = pose(); } regrip(); }
     if (done && clock - done.t > 1800 * (tries + 1)) { tries++; goal = pose(tries % 2 ? done.m[0] : null); }

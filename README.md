@@ -19,6 +19,8 @@ La guida è un cubo virtuale isometrico accanto al pannello, più lontano del cu
 
 `node test/striscia.test.js` prova, con immagini finte, che il giro di una sola striscia non venga scambiato per il giro di tutto il cubo.
 
+`node test/partita.test.js` gioca una partita intera con immagini finte: dita, cubo voltato, uscite dall’inquadratura (`MEZZI=1` solo mezzi giri, `STACCO=2` mosse sfuggite).
+
 `node test/guida.test.js` prova lettura e guida senza browser, con luci variabili, dita e mosse sbagliate.
 
 `cd test && npm install && npx playwright install chromium && npm test` usa un visore e una telecamera simulati.

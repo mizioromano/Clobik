@@ -211,6 +211,10 @@ class Guide {
     if (near && (near.pro > 1 || near.con > 1 || Math.abs(near.gain) > 0.8)) gain += Math.max(-1.5, Math.min(near.pro > 1 && !near.con ? 1.2 : 0.8, near.gain));
     // da qui la mossa si vedrebbe? Lo dice la geometria, sulle facce che ora si leggono
     if (after) { const v = this.state === this.seenState ? this.vis : 0.5, see = this.shows(o, pick.alts[0], this.state, after) ? 1 : 0; this.seenState = this.state; this.vis = v + (see - v) * 0.12; if (this.vis > 0.55) this.canSee = true; else if (this.vis < 0.2) this.canSee = false; }
+    // l'inseguimento può spiegare una faccia sola e credersi sicuro: se le facce intere lo smentiscono a lungo, comandano loro
+    const no = after && b.cost < 0.6 && gain >= 1.4 && o.cells >= 9, lost = Math.min(a.cost, b.cost) > limit + 0.5; if (!no) this.noAt = 0; if (!lost) this.lostAt = 0;
+    if (now < this.lock && no) { this.noAt ||= now; if (now - this.noAt > 450) { this.noAt = 0; this.next(true); return out; } }
+    if (now < this.lock && lost) { this.lostAt ||= now; if (now - this.lostAt > 1000) this.lock = 0; }
     if (now < this.lock) { if (this.still && a.cost <= b.cost && this.check(a, o)) return []; return out; }
     // La faccia che si gira è proprio quella di fronte: i suoi colori ruotano come se girasse tutto il cubo. Se la presa non è cambiata, è la mossa.
     const w0 = pick.alts[0], q0 = o.seen[0].d.quad, ang = Math.atan2(q0[1][1] - q0[0][1], q0[1][0] - q0[0][0]), one = a.alts.length === 1 && a.cost <= limit;
