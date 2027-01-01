@@ -66,7 +66,7 @@ final class App extends Thread {
 
   private boolean frame(boolean camOn) throws Exception {
     Runnable r; while ((r = inbox.poll()) != null) r.run();
-    double now = ms(); io.put(0, now); matrix(d, 0, 2); for (int i = 0; i < 26; i++) io.put(100 + i, d[29 + i]); io.put(20, 0); io.put(250, act.allowed() ? 0 : 1);
+    double now = ms(); io.put(0, now); matrix(d, 0, 2); for (int i = 0; i < 28; i++) io.put(100 + i, d[29 + i]); io.put(20, 0); io.put(250, act.allowed() ? 0 : 1);
     // 1. fotogramma nuovo della telecamera, con la posa della testa nell'istante dello scatto
     boolean shot = false;
     if (cam.fresh.getAndSet(0) > 0) {

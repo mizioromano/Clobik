@@ -168,8 +168,8 @@ function paint() {
   buttons = items.map(([id, label], i) => ({ id, label, x: bx + i * (bw + 14), y: 256, w: bw, h: 96, main: id === 'next' || id === 'permesso' || done })); buttons.push({ id: 'foto', label: 'Foto', x: PX - 172, y: 30, w: 132, h: 66, main: false });
   emit({ panel: { a, b, signal: scan || inGuide ? frameNow : null, stats: `${stats.cam} immagini/s · ${stats.hz} letture/s · ${Math.round(stats.loop)} ms`, hover, buttons, cells: scan ? Array.from({ length: 6 }, (_, i) => Array.from({ length: 9 }, (_, j) => { const s = guide.shots[i]; return s ? s.rgb[j] ? s.rgb[j].map(Math.round) : [0, 0, 0] : [0, 41, 107]; })) : null } });
 }
-function press(id) {
-  log(`pulsante ${id}`);
+function press(id, how) {
+  log(`pulsante ${id} (${how})`);
   if (id === 'next') guide.next(false); else if (id === 'back') guide.back(); else if (id === 'foto') { emit({ photo: { quads: clock - faceAt < 400 ? seenFaces.map(f => f.quad) : [], text: [`${guide.mode} · mossa ${guide.idx + 1}/${guide.plan.length}: ${guide.move || '-'}`, `${frameNow.text} · luce ${Math.round(light)} · ${stats.cam} img/s · ${stats.hz} letture/s · ${Math.round(stats.loop)} ms`, guide.state || ''] } }); snapAt = clock; beep(1175, 1568); }
   else if (id === 'permesso') emit({ permission: 1 }); else if (id === 'sopra') { over = !over; beep(550); } else if (id === 'nuovo') { guide.reset(); beep(440); }
   dirty = true;
@@ -180,24 +180,36 @@ function placePanel(now) {
   let goal = add(hp, add(mul(flat, Math.cos(low)), [0, 1, 0], Math.sin(low)), FAR);
   if (guide.mode === 'guide') goal = add(goal, [0, 1, 0], PH / 2 + BIG * 2.6 + 0.012); else goal = add(goal, side, 0.08);
   if (!panel) panel = { p: goal, t: now }; const d = Math.hypot(...add(goal, panel.p, -1)), k = 1 - Math.exp(-Math.min(100, now - panel.t) / 90); panel.t = now;
-  if (d > 0.08) moving = true; else if (d < 0.008) moving = false; if (moving) panel.p = add(mul(panel.p, 1 - k), goal, k);
+  if (d > 0.08) moving = true; else if (d < 0.008) moving = false; if (reaching) moving = false; if (moving) panel.p = add(mul(panel.p, 1 - k), goal, k);
   const z = norm(add(hp, panel.p, -1)), x = norm(cross([0, 1, 0], z)); panel.m = M.from(x, cross(z, x), z, panel.p);
 }
-const hit = (x, y) => { const px = (x / PW + 0.5) * PX, py = (0.5 - y / PH) * PY; return buttons.find(b => px > b.x - 8 && px < b.x + b.w + 8 && py > b.y - 8 && py < b.y + b.h + 8)?.id ?? null; };
+const hit = (x, y) => { const px = (x / PW + 0.5) * PX, py = (0.5 - y / PH) * PY; return buttons.find(b => px > b.x - 7 && px < b.x + b.w + 7 && py > b.y - 16 && py < b.y + b.h + 24)?.id ?? null; };
 
 // ---- mani e controller ----
-let touch = null; const held = [false, false], aimed = [null, null];
+// Tre modi: toccare il pulsante con l'indice; puntarlo (raggio della mano, o il dito che lo copre alla vista) e pizzicare; controller e grilletto.
+const PRESS = 0.015, READY = 0.03; // il tocco scatta 15 mm prima del pannello e si riarma oltre 3 cm
+const held = [false, false], own = [false, false], aimed = [null, null], poke = [0, 1].map(() => ({ armed: false, t: -1e9 })); let cursors = [], reaching = false;
+const through = (inv, o, p) => { const a = M.pt(inv, o), b = M.pt(inv, p), dz = b[2] - a[2]; if (dz > -1e-3 || a[2] <= 0) return null; const t = -a[2] / dz; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; };
+const inside = (q, m) => Math.abs(q[0]) < PW / 2 + m && Math.abs(q[1]) < PH / 2 + m;
 function hands(now) {
-  const inv = M.inv(panel.m); let ray = null, tip = null;
+  const inv = M.inv(panel.m); let ray = null, tip = null; cursors = []; reaching = false;
   for (let i = 0; i < 2; i++) {
-    const o = 100 + i * 12, v = k => [inp[o + k], inp[o + k + 1], inp[o + k + 2]], down = !!inp[124 + i]; let id = null;
-    if (inp[o] && inp[o + 1]) { const q = M.pt(inv, v(2)); if (Math.abs(q[2]) < 0.018) tip = hit(q[0], q[1]) || tip; }
-    if (inp[o] && inp[o + 5]) { const a = M.pt(inv, v(6)), b = M.pt(inv, add(v(6), v(9))), dz = b[2] - a[2]; if (dz < -1e-3 && a[2] > 0) { const t = -a[2] / dz; id = hit(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t); } }
-    if (id) { ray = id; aimed[i] = { id, t: now }; }
-    if (down && !held[i]) { const a = id || (aimed[i] && now - aimed[i].t < 300 ? aimed[i].id : null); if (a && !touch) press(a); } held[i] = down;
+    const o = 100 + i * 12, v = k => [inp[o + k], inp[o + k + 1], inp[o + k + 2]], gap = inp[126 + i], k = poke[i]; let id = null, at = null, close = false;
+    if (gap > 0) own[i] = gap < (own[i] ? 0.03 : 0.016); else own[i] = false; const down = !!inp[124 + i] || own[i];
+    if (inp[o] && inp[o + 1]) { // indice
+      const q = M.pt(inv, v(2)), near = inside(q, 0.03); close = near && q[2] < 0.09 && q[2] > -0.12; if (inside(q, 0.1) && q[2] < 0.2 && q[2] > -0.12) reaching = true;
+      if (!near || q[2] > READY) k.armed = q[2] > 0; // deve arrivare da davanti
+      if (close) { const b = hit(q[0], q[1]); at = q; tip = b || tip; if (b && k.armed && q[2] < PRESS) { k.armed = false; if (now - k.t > 350) { k.t = now; press(b, 'dito'); } } }
+    } else k.armed = false;
+    if (!close) { // da lontano
+      const look = inp[o + 1] ? through(inv, col(head, 3), v(2)) : null, line = inp[o + 5] ? through(inv, v(6), add(v(6), v(9))) : null;
+      for (const q of [line, look]) if (q && !id) { const b = hit(q[0], q[1]); if (b) { id = b; at = q; } } if (!at && line && inside(line, 0)) at = line;
+      if (id) { ray = id; aimed[i] = { id, t: now }; }
+      if (down && !held[i] && now - k.t > 500) { const a = id || (aimed[i] && now - aimed[i].t < 300 ? aimed[i].id : null); if (a) { k.t = now; press(a, gap > 0 ? 'pizzico' : 'grilletto'); } }
+    }
+    held[i] = down; if (at) cursors.push({ x: at[0], y: at[1], r: down ? 0.0035 : 0.0055, on: !!(id || tip) });
   }
   hover = tip || ray;
-  if (tip) { if (touch?.id !== tip) touch = { id: tip, t: now, done: false }; else { touch.at = now; if (!touch.done && now - touch.t > 90) { touch.done = true; press(tip); } } } else if (touch && now - (touch.at || touch.t) > 250) touch = null;
 }
 
 // ---- un fotogramma del visore ----
@@ -221,6 +233,8 @@ self.frame = () => {
   const pw = PV * W / H, marks = new Mesh(), Z = [0, 0, 1], at = ([x, y]) => [(x / W - 0.5) * pw, (0.5 - y / H) * PV, 0.002], bx = pw / 2 + 0.002, by = PV / 2 + 0.002, corner = [[-bx, -by, 0], [bx, -by, 0], [bx, by, 0], [-bx, by, 0]];
   for (let i = 0; i < 4; i++) marks.line(corner[i], corner[(i + 1) % 4], Z, 0.002, frameNow.ok ? [0.18, 0.88, 0.5] : [1, 0.84, 0]);
   if (now - faceAt < 250) for (const f of seenFaces) for (let i = 0; i < 4; i++) marks.line(at(f.quad[i]), at(f.quad[(i + 1) % 4]), Z, 0.0008, S.PINK);
+  // dove punta il dito o la mano
+  const off = (PW + pw) / 2 + 0.012; for (const c of cursors) { const p = r => [[-r, -r], [r, -r], [r, r], [-r, r]].map(([a, b]) => [c.x + off + (a + b) * 0.7, c.y + (b - a) * 0.7, 0.004]), lift = q => q.map(z => [z[0], z[1], 0.005]); marks.quad(p(c.r + 0.0015), [0.03, 0.03, 0.04]).quad(lift(p(c.r)), c.on ? S.PINK : S.WHITE); }
   res[2] = write(2, marks); res.set(panel.m, 10); res.set(M.from(col(panel.m, 0), col(panel.m, 1), col(panel.m, 2), M.pt(panel.m, [-(PW + pw) / 2 - 0.012, 0, 0])), 70); res[5] = pw; res[6] = PV; res[7] = PW; res[8] = PH;
   if (!events.length) return null; const e = JSON.stringify(events); events = []; return e;
 };

@@ -137,7 +137,7 @@ JNIEXPORT jint JNICALL Java_it_mizio_clobik_Xr_poll(JNIEnv*, jclass) {
   return ending ? 2 : running ? 1 : 0;
 }
 // Apre un fotogramma. d: 0-6 testa, 7-17 occhio sinistro (posa, fov), 18-28 destro, 29.. due mani da 12:
-// [attiva, punta valida, punta xyz, raggio valido, origine xyz, direzione xyz] e a 53,54 pizzico o grilletto. Restituisce true se c'è da disegnare.
+// [attiva, punta valida, punta xyz, raggio valido, origine xyz, direzione xyz] a 53,54 pizzico o grilletto, a 55,56 distanza fra pollice e indice (0: nessuna mano). Restituisce true se c'è da disegnare.
 JNIEXPORT jboolean JNICALL Java_it_mizio_clobik_Xr_begin(JNIEnv* env, jclass, jdoubleArray out) {
   double d[64] = {0}; XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO}; fs = {XR_TYPE_FRAME_STATE}; if (!ok(xrWaitFrame(ses, &wi, &fs), "xrWaitFrame")) return false;
   XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO}; if (!ok(xrBeginFrame(ses, &bi), "xrBeginFrame")) return false; frameOpen = true;
@@ -153,7 +153,8 @@ JNIEXPORT jboolean JNICALL Java_it_mizio_clobik_Xr_begin(JNIEnv* env, jclass, jd
       XrHandJointLocationEXT jl[XR_HAND_JOINT_COUNT_EXT]; XrHandTrackingAimStateFB as{XR_TYPE_HAND_TRACKING_AIM_STATE_FB}; XrHandJointLocationsEXT ls{XR_TYPE_HAND_JOINT_LOCATIONS_EXT, hasAim ? &as : nullptr}; ls.jointCount = XR_HAND_JOINT_COUNT_EXT; ls.jointLocations = jl;
       XrHandJointsLocateInfoEXT jli{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT}; jli.baseSpace = local; jli.time = t;
       if (XR_SUCCEEDED(locateJoints(hand[i], &jli, &ls)) && ls.isActive) {
-        auto& tip = jl[XR_HAND_JOINT_INDEX_TIP_EXT]; h[0] = 1; if (tip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) { h[1] = 1; h[2] = tip.pose.position.x; h[3] = tip.pose.position.y; h[4] = tip.pose.position.z; }
+        auto& tip = jl[XR_HAND_JOINT_INDEX_TIP_EXT]; auto& thumb = jl[XR_HAND_JOINT_THUMB_TIP_EXT]; h[0] = 1; d[55 + i] = 1;
+        if (tip.locationFlags & thumb.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) { auto a = tip.pose.position, b = thumb.pose.position; d[55 + i] = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); } if (tip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) { h[1] = 1; h[2] = tip.pose.position.x; h[3] = tip.pose.position.y; h[4] = tip.pose.position.z; }
         if (hasAim && (as.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB) && !(as.status & XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB)) { h[5] = 1; h[6] = as.aimPose.position.x; h[7] = as.aimPose.position.y; h[8] = as.aimPose.position.z; forward(as.aimPose, h + 9); d[53 + i] = (as.status & XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB) ? 1 : 0; }
       }
     }
