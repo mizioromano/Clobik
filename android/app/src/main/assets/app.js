@@ -144,7 +144,7 @@ function onCube(now) {
 }
 
 // ---- pannello ----
-let over = false, panel = null, moving = true, hover = null, buttons = [], snapAt = -1e9, startAt = 0;
+let over = false, panel = null, moving = true, hover = null, buttons = [], snapAt = -1e9, leaveAt = -1e9, startAt = 0;
 function words() {
   if (clock - snapAt < 2500) return ['Foto presa', 'La trovi nei File del visore, cartella Pictures/Clobik.'];
   if (inp[250]) return ['Serve il permesso', 'Tocca Consenti, poi accetta le telecamere del visore.'];
@@ -164,15 +164,15 @@ function words() {
 }
 let lastKey = '';
 function paint() {
-  const [a, b] = words(), blocked = !!inp[250], inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, blocked].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
+  const leaving = clock - leaveAt < 3000, [a, b] = words(), blocked = !!inp[250], inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, blocked, leaving].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
   const items = blocked ? [['permesso', 'Consenti']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], ['nuovo', 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : scan ? [['nuovo', 'Ricomincia']] : [], bw = done || scan || blocked ? 260 : 222, bx = PX - 40 - items.length * bw - (items.length - 1) * 14;
-  buttons = items.map(([id, label], i) => ({ id, label, x: bx + i * (bw + 14), y: 256, w: bw, h: 96, main: id === 'next' || id === 'permesso' || done })); buttons.push({ id: 'foto', label: 'Foto', x: PX - 172, y: 30, w: 132, h: 66, main: false });
-  emit({ panel: { a, b, signal: scan || inGuide ? frameNow : null, stats: `${stats.cam} immagini/s · ${stats.hz} letture/s · ${Math.round(stats.loop)} ms`, hover, buttons, cells: scan ? Array.from({ length: 6 }, (_, i) => Array.from({ length: 9 }, (_, j) => { const s = guide.shots[i]; return s ? s.rgb[j] ? s.rgb[j].map(Math.round) : [0, 0, 0] : [0, 41, 107]; })) : null } });
+  buttons = items.map(([id, label], i) => ({ id, label, x: bx + i * (bw + 14), y: 256, w: bw, h: 96, main: id === 'next' || id === 'permesso' || done })); buttons.push({ id: 'foto', label: 'Foto', x: PX - 320, y: 30, w: 132, h: 66, main: false }, { id: 'esci', label: leaving ? 'Sicuro?' : 'Esci', x: PX - 172, y: 30, w: 132, h: 66, main: leaving });
+  emit({ panel: { a, b, signal: scan || inGuide ? frameNow : null, stats: `${stats.cam} img/s · ${Math.round(stats.loop)} ms`, hover, buttons, cells: scan ? Array.from({ length: 6 }, (_, i) => Array.from({ length: 9 }, (_, j) => { const s = guide.shots[i]; return s ? s.rgb[j] ? s.rgb[j].map(Math.round) : [0, 0, 0] : [0, 41, 107]; })) : null } });
 }
 function press(id, how) {
   log(`pulsante ${id} (${how})`);
   if (id === 'next') guide.next(false); else if (id === 'back') guide.back(); else if (id === 'foto') { emit({ photo: { quads: clock - faceAt < 400 ? seenFaces.map(f => f.quad) : [], text: [`${guide.mode} · mossa ${guide.idx + 1}/${guide.plan.length}: ${guide.move || '-'}`, `${frameNow.text} · luce ${Math.round(light)} · ${stats.cam} img/s · ${stats.hz} letture/s · ${Math.round(stats.loop)} ms`, guide.state || ''] } }); snapAt = clock; beep(1175, 1568); }
-  else if (id === 'permesso') emit({ permission: 1 }); else if (id === 'sopra') { over = !over; beep(550); } else if (id === 'nuovo') { guide.reset(); beep(440); }
+  else if (id === 'esci') { if (clock - leaveAt < 3000) emit({ exit: 1 }); else { leaveAt = clock; beep(550); } } else if (id === 'permesso') emit({ permission: 1 }); else if (id === 'sopra') { over = !over; beep(550); } else if (id === 'nuovo') { guide.reset(); beep(440); }
   dirty = true;
 }
 function placePanel(now) {

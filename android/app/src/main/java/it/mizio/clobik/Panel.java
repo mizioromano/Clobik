@@ -24,9 +24,9 @@ final class Panel {
     g.drawColor(0, PorterDuff.Mode.CLEAR); JSONObject sig = p.optJSONObject("signal"); int H = bitmap.getHeight(); box(8, 8, 1008, H - 16, 40, BLUE);
     if (sig != null) {
       boolean ok = sig.getBoolean("ok"); int tint = ok ? 0xff2fe07f : 0xffffd500; String t = sig.getString("text"); line.setColor(tint); line.setStrokeWidth(14); g.drawRoundRect(8, 8, 1016, H - 8, 40, 40, line);
-      font(34, 700, 0xff06210f, Paint.Align.LEFT); box(44, 34, ink.measureText(t) + 84, 56, 28, tint); g.drawText(t, 106, 74, ink); line.setColor(0xff06210f); line.setStrokeWidth(7); Path k = new Path();
+      font(34, 700, 0xff06210f, Paint.Align.LEFT); float pill = 44 + ink.measureText(t) + 84; box(44, 34, pill - 44, 56, 28, tint); g.drawText(t, 106, 74, ink); line.setColor(0xff06210f); line.setStrokeWidth(7); Path k = new Path();
       if (ok) { k.moveTo(68, 63); k.lineTo(77, 73); k.lineTo(92, 51); } else { k.moveTo(80, 48); k.lineTo(80, 63); k.moveTo(80, 76); k.lineTo(80, 76.1f); } g.drawPath(k, line);
-      font(23, 500, PALE, Paint.Align.RIGHT); g.drawText(p.getString("stats"), 832, 70, ink);
+      font(23, 500, PALE, Paint.Align.RIGHT); String s = p.getString("stats"); if (684 - ink.measureText(s) > pill + 12) g.drawText(s, 684, 70, ink);
     }
     fit(p.getString("a"), 44, sig != null ? 168 : 110, 66, 800, Color.WHITE); fit(p.getString("b"), 44, sig != null ? 224 : 166, 38, 500, PALE);
     JSONArray cells = p.optJSONArray("cells");

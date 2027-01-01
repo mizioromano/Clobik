@@ -31,7 +31,7 @@ final class App extends Thread {
   private final ConcurrentLinkedQueue<Runnable> inbox = new ConcurrentLinkedQueue<>();
   private Js js; private DoubleBuffer io; private Gl gl; private Cam cam; private final Sound sound = new Sound(); private Panel panel; private final Worker[] det = new Worker[DETECTORS]; private Worker solver;
   private final double[] d = new double[64], pose = new double[7]; private final float[] proj = new float[16], view = new float[16], vp = new float[16], mvp = new float[16], tmp = new float[16];
-  private boolean haveFrame; private long liveAt; private String lastError = "";
+  private boolean haveFrame; private long liveAt, leaveAt; private String lastError = "";
 
   App(MainActivity a) { super("visore"); act = a; }
   void stopNow() { stop = true; try { join(1500); } catch (InterruptedException ignored) { } }
@@ -52,14 +52,14 @@ final class App extends Thread {
       solver = new Worker("soluzione", 16, Process.THREAD_PRIORITY_DEFAULT, "worker.js", "cube.js", "solve.js", "solver-worker.js"); cam = new Cam(act, gl.camera, () -> act.runOnUiThread(act::askGeneric)); Diario.log("pronto");
       boolean on = false, camOn = false;
       while (!stop) {
-        int s = Xr.poll(); if (s == 2) break; boolean now = s == 1;
+        int s = Xr.poll(); if (s == 2 || (leaveAt > 0 && SystemClock.elapsedRealtime() - leaveAt > 2500)) break; boolean now = s == 1;
         if (now != on) { on = now; Diario.log(on ? "sessione attiva" : "sessione in pausa"); if (on) js.call("resumed"); }
         boolean want = on && visible && act.allowed(); if (want != camOn) { camOn = want; liveAt = SystemClock.elapsedRealtime(); if (want) cam.start(); else cam.stop(); }
         if (!on) { Thread.sleep(30); continue; }
         boolean drawn = false, draw = Xr.begin(d); try { if (draw) drawn = frame(camOn); } catch (Exception e) { oops("fotogramma", e); } Xr.release(0); Xr.release(1); Xr.end(drawn);
       }
     } catch (Throwable e) { Diario.log("fermata", e); }
-    if (cam != null) cam.quit(); sound.quit(); Diario.log("chiusa"); act.runOnUiThread(act::finish);
+    if (cam != null) cam.quit(); sound.quit(); Diario.log("chiusa"); act.runOnUiThread(act::finishAndRemoveTask);
   }
   private static double ms() { return System.nanoTime() / 1e6; }
   private void matrix(double[] p, int o, int at) { double x = p[o + 3], y = p[o + 4], z = p[o + 5], w = p[o + 6]; double[] m = {1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0, 2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0, 2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0, p[o], p[o + 1], p[o + 2], 1}; for (int i = 0; i < 16; i++) { if (at >= 0) io.put(at + i, m[i]); else tmp[i] = (float) m[i]; } }
@@ -92,7 +92,7 @@ final class App extends Thread {
     for (int i = 0; i < a.length(); i++) {
       JSONObject e = a.getJSONObject(i);
       if (e.has("panel")) { panel.paint(e.getJSONObject("panel")); gl.setPanel(panel.bitmap); }
-      if (e.has("beep")) sound.beep(e.getJSONArray("beep")); if (e.has("permission")) act.runOnUiThread(act::askAgain); if (e.has("log")) Diario.log(e.getString("log"));
+      if (e.has("beep")) sound.beep(e.getJSONArray("beep")); if (e.has("exit")) { Diario.log("uscita"); leaveAt = SystemClock.elapsedRealtime(); Xr.exit(); } if (e.has("permission")) act.runOnUiThread(act::askAgain); if (e.has("log")) Diario.log(e.getString("log"));
       if (e.has("solve")) { String q = e.getJSONObject("solve").toString(); int id = e.getJSONObject("solve").getInt("id");
         solver.ex.execute(() -> { String out = null; double t = ms(); try { solver.js.call("solve", q); for (int k = 0; k < 400 && out == null; k++) { solver.js.pump(); out = solver.js.text("take"); if (out == null) Thread.sleep(5); } } catch (Throwable x) { oops("soluzione", x); } String res = out != null ? out : "{\"id\":" + id + ",\"error\":\"x\"}"; Diario.log("soluzione in " + Math.round(ms() - t) + " ms"); inbox.add(() -> { try { js.call("solved", res); js.pump(); } catch (Exception x) { oops("soluzione", x); } }); }); }
       if (e.has("photo") && haveFrame) photo(e.getJSONObject("photo"));
