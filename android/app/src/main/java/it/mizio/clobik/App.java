@@ -49,7 +49,7 @@ final class App extends Thread {
       Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY); String err = Xr.init(act); if (err != null) { Diario.log("OpenXR: " + err); act.runOnUiThread(act::finish); return; }
       gl = new Gl(); panel = new Panel(act); js = new Js(this::asset, 1 << 20, "app.js", "core.js", "scene.js", "track.js", "guide.js"); js.run("boot(memoria)"); io = js.shared.asDoubleBuffer();
       for (int i = 0; i < DETECTORS; i++) det[i] = new Worker("lettura" + i, 480 * 480 * 4, Process.THREAD_PRIORITY_DISPLAY, "worker.js", "core.js", "track.js", "detector-worker.js");
-      solver = new Worker("soluzione", 16, Process.THREAD_PRIORITY_DEFAULT, "worker.js", "cube.js", "solve.js", "solver-worker.js"); cam = new Cam(act, gl.camera); Diario.log("pronto");
+      solver = new Worker("soluzione", 16, Process.THREAD_PRIORITY_DEFAULT, "worker.js", "cube.js", "solve.js", "solver-worker.js"); cam = new Cam(act, gl.camera, () -> act.runOnUiThread(act::askGeneric)); Diario.log("pronto");
       boolean on = false, camOn = false;
       while (!stop) {
         int s = Xr.poll(); if (s == 2) break; boolean now = s == 1;
@@ -92,7 +92,7 @@ final class App extends Thread {
     for (int i = 0; i < a.length(); i++) {
       JSONObject e = a.getJSONObject(i);
       if (e.has("panel")) { panel.paint(e.getJSONObject("panel")); gl.setPanel(panel.bitmap); }
-      if (e.has("beep")) sound.beep(e.getJSONArray("beep")); if (e.has("log")) Diario.log(e.getString("log"));
+      if (e.has("beep")) sound.beep(e.getJSONArray("beep")); if (e.has("permission")) act.runOnUiThread(act::askAgain); if (e.has("log")) Diario.log(e.getString("log"));
       if (e.has("solve")) { String q = e.getJSONObject("solve").toString(); int id = e.getJSONObject("solve").getInt("id");
         solver.ex.execute(() -> { String out = null; double t = ms(); try { solver.js.call("solve", q); for (int k = 0; k < 400 && out == null; k++) { solver.js.pump(); out = solver.js.text("take"); if (out == null) Thread.sleep(5); } } catch (Throwable x) { oops("soluzione", x); } String res = out != null ? out : "{\"id\":" + id + ",\"error\":\"x\"}"; Diario.log("soluzione in " + Math.round(ms() - t) + " ms"); inbox.add(() -> { try { js.call("solved", res); js.pump(); } catch (Exception x) { oops("soluzione", x); } }); }); }
       if (e.has("photo") && haveFrame) photo(e.getJSONObject("photo"));

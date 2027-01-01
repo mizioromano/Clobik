@@ -28,9 +28,10 @@ final class Cam {
   /** Lunghezza focale in pixel e matrice telecamera (x destra, y basso, z avanti) -> testa, per colonne. */
   volatile double focal = 868; volatile double[] toHead = nominal(-1);
   private final CameraManager man; private final SurfaceTexture tex; private final Handler h; private final HandlerThread th;
-  private CameraDevice dev; private CameraCaptureSession ses; private Surface surface; private boolean wanted, opening; private long openedAt; private int gen;
+  private CameraDevice dev; private CameraCaptureSession ses; private Surface surface; private boolean wanted, opening; private long openedAt; private int gen; private final Runnable denied;
 
-  Cam(Context c, SurfaceTexture t) {
+  Cam(Context c, SurfaceTexture t, Runnable denied) {
+    this.denied = denied;
     man = c.getSystemService(CameraManager.class); tex = t; tex.setDefaultBufferSize(W, H); th = new HandlerThread("telecamera", android.os.Process.THREAD_PRIORITY_DISPLAY); th.start(); h = new Handler(th.getLooper());
     tex.setOnFrameAvailableListener(x -> fresh.incrementAndGet(), h); surface = new Surface(tex);
   }
@@ -62,7 +63,7 @@ final class Cam {
         @Override public void onDisconnected(CameraDevice d) { d.close(); if (g != gen) return; Diario.log("telecamera scollegata"); close(); retry(); }
         @Override public void onError(CameraDevice d, int e) { d.close(); if (g != gen) return; Diario.log("errore telecamera " + e); close(); retry(); }
       }, h);
-    } catch (Exception e) { Diario.log("apertura telecamera", e); close(); retry(); }
+    } catch (Exception e) { Diario.log("apertura telecamera", e); if (e instanceof SecurityException) denied.run(); close(); retry(); }
   }
   private void stream(CameraCharacteristics c, int g) throws Exception {
     Range<Integer> best = null; Range<Integer>[] all = get(c, CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
