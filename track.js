@@ -129,7 +129,7 @@ class Tracker {
   // cosa chiedere per il prossimo fotogramma. carry: porta una posa dal vecchio punto di vista della testa al nuovo
   ask(state, move, carry = P => P) {
     if (state !== this.state || move !== this.move) { this.state = state; this.move = move; this.restart(); }
-    const mv = x => x && { ...x, P: carry(x.P) }, q = { state, move, still: this.P && { P: carry(this.P) }, turn: mv(this.turn), z0: this.zs.length > 2 ? this.zs.map(x => x.z).sort((a, b) => a - b)[this.zs.length >> 1] : 0 }; q.anchor = this.anchor && carry(this.anchor);
+    const mv = x => x && { ...x, P: carry(x.P) }, q = { state, move, still: this.P && { P: carry(this.P) }, turn: mv(this.turn), z0: this.zs.length > 2 ? this.zs.map(x => x.z).sort((a, b) => a - b)[Math.floor(this.zs.length * 0.3)] : 0 }; q.anchor = this.anchor && carry(this.anchor);
     if (move && this.P && q.anchor) { const n = FR[move[0]].n, a = twist(q.anchor, q.still.P, n); if (Math.abs(a) > 7 * RAD) q.twist = { P: spun(q.still.P, n, -a), th: a }; } // il cubo sembra girato attorno all'asse della mossa: forse gira solo la striscia
     if (this.c > 0.1 || this.others.length) { const l = [...FACES].filter(f => f !== move?.[0]); q.probe = this.others.map(mv); if (this.c > 0.1) { const f = l[this.next++ % l.length]; if (!q.probe.some(p => p.f === f)) q.probe.push({ f }); } if (!q.probe.length) delete q.probe; }
     if (this.lost) q.hunt = this.page * CHUNK;
@@ -139,6 +139,7 @@ class Tracker {
   feed(r, move, now, q) {
     if (this.anchor && q.anchor) this.anchor = q.anchor;
     if (r.z) this.zs.push({ z: r.z, t: now }); this.zs = this.zs.filter((x, i, a) => now - x.t < (i > a.length - 4 ? 4000 : 1200)).slice(-7);
+    if (this.zs.length < 3) { this.P = null; this.anchor = null; this.restart(); return { ok: false, P: null, layer: null, done: null }; }
     const s = r.still, t = r.turn, o = r.other, best = Math.min(s?.c ?? 1, t?.c ?? 1, o?.c ?? 1); this.c = Math.min(s?.c ?? 1, t?.c ?? 1);
     const w = Math.max(0.5, Math.min(3, (now - (this.last || now)) / 33)); this.last = now; this.mean += (Math.min(0.5, best) - this.mean) * 0.03 * w; if (this.mean > 0.2) this.lost = true; else if (this.mean < 0.16) this.lost = false; // visore lento: ogni lettura vale per il tempo che copre
     if (!this.lost) { this.page = 0; this.found = []; this.guess = null; }
@@ -154,7 +155,7 @@ class Tracker {
     const held = this.P; // il resto del cubo sta fermo se lo strato basta a spiegare l'immagine
     if (this.others.length) { // sta girando un altro strato
       layer = { f: o.f, th: wrap(o.th) }; const q = near90(o.th), z = ((q % 4) + 4) % 4; this.P = this.P || s.P; this.turn = null; this.proof = 0;
-      if (z && Math.abs(o.th - q * 90 * RAD) < 12 * RAD) { const m = C.makeMove(o.f, -z); if (this.stay?.m !== m) this.stay = { m, t: now, n: 1 }; else if ((this.stay.n += w) > 6 && now - this.stay.t > 450) done = m; } else this.stay = null;
+      if (z && Math.abs(o.th - q * 90 * RAD) < 12 * RAD) { const m = C.makeMove(o.f, -z); if (this.stay?.m !== m) this.stay = { m, t: now, n: 1 }; else if ((this.stay.n += o.c < 0.17 ? w : -w) > 8 && now - this.stay.t > 900) done = m; /* una mossa non chiesta è rara: serve una prova netta e lunga */ } else this.stay = null;
     } else if (t && gain > 0.03) {
       this.turn = t; this.lead = Math.min(20, this.lead + 1); if (Math.abs(wrap(t.th)) > 10 * RAD) layer = { f: t.f, th: wrap(t.th) }; this.tie = 0;
       if (end) { this.stay = null; if (t.c < 0.24) this.proof += Math.min(0.2, gain * Math.min(2, w)) * (speed < 9 * RAD ? 1 : 0.5); this.since ||= now; this.ends++;
@@ -172,8 +173,8 @@ class Tracker {
     // riferimento per il resto del cubo: segue piano, e si ferma mentre la striscia potrebbe girare
     // prova lenta: poche caselle visibili, ma per molti fotogrammi di fila danno ragione al dopo
     if (!done && t && move && r.key && !this.others.length && best < 0.24) { const k = r.key, d = k.a - k.b, good = Math.min(k.a, k.b) < 0.3 && k.n > 0.8;
-      if (good && d > 0.25 && end && gain > -0.01) this.slow += w * Math.min(1, d) * Math.min(2, k.n) / 2; else if (good && d < -0.15) this.slow = Math.max(0, this.slow - 1.5); else this.slow = Math.max(0, this.slow - 0.1);
-      if (this.slow > 5) done = move; }
+      if (good && d > 0.25 && end && gain > -0.01) this.slow += w * Math.min(1, d) * Math.min(2, k.n) / 2; else if (good && d < -0.15 || !end && gain > 0.03 && t.c < 0.08) this.slow = Math.max(0, this.slow - 1.5); /* strato visto bene a un altro angolo: la mossa non è finita, anche se una lettura storta ogni tanto dice di sì */ else this.slow = Math.max(0, this.slow - 0.1);
+      if (this.slow > 5 && end) done = move; }
     const n = move && FR[move[0]].n, a = this.anchor && n ? twist(this.anchor, s.P, n) : 0;
     if (Math.abs(a) < 15 * RAD) this.hang = now;
     if (!this.anchor || !n || gain < -0.03 || now - this.hang > 4000) { this.anchor = s.P; this.hang = now; } else if (!layer) this.anchor = spun(s.P, n, -a * (Math.abs(a) > 15 * RAD ? 1 : Math.abs(a) > 7 * RAD ? 0.95 : 0.85));

@@ -12,7 +12,7 @@ let over = false, align = false; try { over = localStorage.getItem('clobik-sopra
 const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=16'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=17'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -21,7 +21,7 @@ const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((o
 let ac = null;
 function beep(...fs) { if (!ac) return; fs.forEach((f, i) => { const t = ac.currentTime + i * 0.09, o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.12); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.13); }); }
 let dirty = true;
-const guide = new self.Guide(solve, ev => { dirty = true; ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
+const guide = new self.Guide(solve, ev => { dirty = true; ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => { wholeAt = performance.now(); beep(660, 880); }, done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
 
 // ---- telecamera ----
 const video = $('cam'); let stream = null, side = -1;
@@ -117,8 +117,8 @@ async function revive() {
 // ---- riconoscimento: due worker, sempre sul fotogramma più recente ----
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, age: CAL0.lag, via: '' }, tally = { t: 0, cam: 0, det: 0 };
 let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, shotAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
-let light = 99, liveAt = 0, faceAt = 0, seenFaces = [];
-const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=16'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+let light = 99, liveAt = 0, faceAt = 0, wholeAt = 0, seenFaces = [];
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=17'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
 function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null, shot = now - cal.lag;
@@ -130,15 +130,16 @@ function push(now) {
   for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id, W, H, f: cal.f, q: j.q }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
   // 3. worker libero -> chiede la zona del cubo nell'ultimo fotogramma
   const d = dets.find(d => !d.job); if (!d || grabbed === frameNo || !['scan', 'guide', 'done'].includes(guide.mode)) return;
-  let r = roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
+  const wide = now - wholeAt > 600 && jobId % 2 === 0; // nessuna faccia intera da un po': una lettura su due cerca in tutta l'immagine, perché la striscia può essersi agganciata allo sfondo
+  let r = !wide && roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
   const x = Math.max(0, r.x), y = Math.max(0, r.y); r = { ...r, x, y, w: Math.min(W, r.x + r.w) - x, h: Math.min(H, r.y + r.h) - y }; if (r.w < 40 || r.h < 40) { roi = null; return; }
   const s = Math.min(1, r.max / Math.max(r.w, r.h)), w = Math.round(r.w * s), h = Math.round(r.h * s);
-  grabbed = frameNo; d.job = { id: ++jobId, t: now, at: frameAt, shot: shotAt, roi: r, w, h, read: eye.grab(r, w, h), ...question(shotAt) };
+  grabbed = frameNo; d.job = { id: ++jobId, t: now, at: frameAt, shot: shotAt, roi: r, w, h, read: eye.grab(r, w, h), ...(wide ? {} : question(shotAt)) };
 }
 function result(d, m) {
   const j = d.job; if (!j || m.id !== j.id) return; d.job = null; const now = performance.now(); tally.det++;
   stats.ms += (m.ms - stats.ms) * 0.1; stats.loop += (now - j.at - stats.loop) * 0.1; light = m.light;
-  if (m.id < lastId || !session) return; lastId = m.id; tcap = j.shot; seenFaces = m.faces; if (m.faces.length) faceAt = now; strip(m.fit, j, now); found(m.faces, now);
+  if (m.id < lastId || !session) return; lastId = m.id; tcap = j.shot; seenFaces = m.faces; if (m.faces.length) faceAt = now; if (m.faces.some(f => f.n >= 7)) wholeAt = now; strip(m.fit, j, now); found(m.faces, now);
 }
 function measure(now) { const s = (now - tally.t) / 1000; if (s < 0.7) return; stats.cam = Math.round(tally.cam / s); stats.hz = Math.round(tally.det / s); tally.t = now; tally.cam = tally.det = 0; dirty = true; }
 
@@ -207,6 +208,7 @@ function question(t) {
 }
 function strip(r, j, now) {
   if (!r?.still || !j.q || j.q.state !== guide.state || j.q.move !== guide.move) return;
+  if (now - wholeAt > 2500) { if (live || tracker.P) { tracker.reset(); live = null; roi = null; } return; } // senza una faccia intera a conferma non può decidere nulla
   const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
   if (live?.t === now) { const { t } = o.P, F = cal.f * W, s = Math.min(W, F * 7.4 / t[2]); roi = { x: F * t[0] / t[2] + W / 2 - s / 2, y: F * t[1] / t[2] + H / 2 - s / 2, w: s, h: s, max: FOLLOW, min: 5 }; roiT = now; } // continua a guardare lì anche se le mani coprono le facce intere
 }
