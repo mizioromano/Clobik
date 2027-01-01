@@ -520,7 +520,16 @@ function sides(quad, F, cx, cy, at) {
     return out;
   });
 }
+// Che cubo è: guarda le fessure fra caselle vicine della faccia. Restituisce [quanto sono scure rispetto alle caselle (0 nere, 1 invisibili), quota di fessure bianche], o null
+function seams(f, img, w, h) {
+  const H = fitH(PL.map(([u, v], i) => ({ u, v, x: f.quad[i][0], y: f.quad[i][1] })), 1e-9); if (!H) return null; const dark = []; let white = 0, vivid = 0;
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) for (const turn of [0, 1]) {
+    const a = turn ? c * 3 + r : r * 3 + c, b = turn ? a + 3 : a + 1; if (!f.ok[a] || !f.ok[b]) continue; const A = f.rgb[a], B = f.rgb[b], top = Math.min(Math.max(...A), Math.max(...B)); let low = 1e9, pale = 0;
+    for (const d of [-0.1, -0.05, 0, 0.05, 0.1]) { const [x, y] = turn ? project(H, r - 1, c - 0.5 + d) : project(H, c - 0.5 + d, r - 1), X = Math.round(x), Y = Math.round(y); if (X < 0 || Y < 0 || X >= w || Y >= h) return null; const i = (Y * w + X) * 4, p = [img[i], img[i + 1], img[i + 2]], m = Math.max(...p); low = Math.min(low, m); if (m > 0.9 * top && Math.min(...p) > 0.68 * m) pale = 1; }
+    dark.push(Math.min(1, low / top)); if (Math.min(...A) < 0.45 * Math.max(...A) && Math.min(...B) < 0.45 * Math.max(...B)) { vivid++; white += pale; } }
+  if (dark.length < 6) return null; dark.sort((x, y) => x - y); return [dark[dark.length >> 1], vivid > 3 ? white / vivid : 0];
+}
 const visibleFrom = (a, b, f) => { const l = VIEW[f][0].map(i => b[i]); return match(a, l, l.map(() => true), f).miss > 1; };
 
-root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, outline, skew, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
+root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, outline, skew, seams, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
 })(typeof self !== 'undefined' ? self : globalThis);

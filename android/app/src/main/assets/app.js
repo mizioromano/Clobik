@@ -35,8 +35,12 @@ self.dropped = slot => { work[slot] = null; };
 self.result = (slot, json, ms) => {
   const j = work[slot], m = JSON.parse(json); work[slot] = null; if (!j || m.id !== j.id) return; const now = clock; tally.det++;
   stats.ms += (ms - stats.ms) * 0.1; stats.loop += (now - j.at - stats.loop) * 0.1; light = m.light;
-  if (m.id < lastId) return; lastId = m.id; seenFaces = m.faces; if (m.faces.length) faceAt = now; if (m.faces.some(f => f.n >= 7)) wholeAt = now; strip(m.fit, j, now); found(m.faces, j, now);
+  if (m.id < lastId) return; lastId = m.id; seenFaces = m.faces; if (m.faces.length) faceAt = now; if (m.faces.some(f => f.n >= 7)) wholeAt = now; looks(m.look); strip(m.fit, j, now); found(m.faces, j, now);
 };
+
+// ---- aspetto del cubo usato: il cubo virtuale gli somiglia ----
+let kind = 'liscio', kindN = 0; // parte dal cubo senza bordi; cambia solo con prove costanti
+function looks(l) { if (!l || guide.mode !== 'scan') return; const k = l[1] > 0.7 ? 'bianco' : l[0] < 0.5 ? 'nero' : l[0] > 0.68 ? 'liscio' : null; if (!k) return; if (k === kind) { kindN = Math.max(0, kindN - 1); return; } if (looks.k !== k) { looks.k = k; kindN = 0; } if (++kindN >= 15) { kind = k; kindN = 0; log('cubo usato: ' + { liscio: 'senza bordi', nero: 'bordi neri', bianco: 'bordi bianchi' }[k]); } }
 
 // ---- pose ----
 const hist = []; let head = null;
@@ -229,9 +233,9 @@ self.frame = () => {
   safe('cubo', () => {
     const sh = shownCube(now); if (!sh) return; const m = guide.move, R = isometric(now, !!sh.layer), face = M.mul(M.from(col(panel.m, 0), col(panel.m, 1), col(panel.m, 2), [0, 0, 0]), M.from(...R, [0, 0, 0]));
     const big = M.from(col(face, 0), col(face, 1), col(face, 2), M.pt(panel.m, [0, -PH / 2 - BIG * 2.6 - 0.012, 0]), BIG), key = sh.state + (sh.layer ? sh.layer.f + sh.layer.ang : ''); res.set(big, 30); res[4] = 1;
-    if (key !== cubeKey) { const c = new Mesh(); S.cube(c, sh.state, sh.layer); res[0] = write(0, c); cubeKey = key; }
+    if (key !== cubeKey) { const c = new Mesh(); S.cube(c, sh.state, sh.layer, kind); res[0] = write(0, c); cubeKey = key; }
     if (m && !guide.doubt && !sh.layer) { const a = new Mesh(); S.arrows(a, m, now, M.pt(M.inv(big), col(head, 3))); res[1] = write(1, a); }
-    if (m && over && cube && now - cube.seen < 400) { const o = new Mesh(), y = live && live.layer && now - live.t < 250 ? live.layer : null; S.cube(o, guide.state, y ? { f: y.f, ang: y.th } : null); res.set(onCube(now), 50); res[3] = write(3, o); }
+    if (m && over && cube && now - cube.seen < 400) { const o = new Mesh(), y = live && live.layer && now - live.t < 250 ? live.layer : null; S.cube(o, guide.state, y ? { f: y.f, ang: y.th } : null, kind); res.set(onCube(now), 50); res[3] = write(3, o); }
   });
   // riquadro con quello che vede la telecamera, e il contorno delle facce trovate
   const pw = PV * W / H, marks = new Mesh(), Z = [0, 0, 1], at = ([x, y]) => [(x / W - 0.5) * pw, (0.5 - y / H) * PV, 0.002], bx = pw / 2 + 0.002, by = PV / 2 + 0.002, corner = [[-bx, -by, 0], [bx, -by, 0], [bx, by, 0], [-bx, by, 0]];
@@ -247,5 +251,5 @@ self.resumed = () => { panel = null; cube = null; hist.length = 0; iso = null; p
 self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); wholeAt = clock; }; // solo per i test: salta la lettura delle facce
 self.premi = press; // solo per i test
 self.fatta = m => guide.track({ done: m }, clock); // solo per i test: mossa riconosciuta
-self.stato = () => JSON.stringify({ mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
+self.stato = () => JSON.stringify({ kind, mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
 };
