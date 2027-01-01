@@ -151,7 +151,7 @@ function onCube(now) {
 }
 
 // ---- pannello ----
-let over = false, panel = null, moving = true, hover = null, buttons = [], snapAt = -1e9, leaveAt = -1e9, startAt = 0;
+let over = false, panel = null, moving = true, hover = null, buttons = [], snapAt = -1e9, leaveAt = -1e9, againAt = -1e9, startAt = 0;
 function words() {
   if (clock - snapAt < 2500) return ['Foto presa', 'La trovi nei File del visore, cartella Pictures/Clobik.'];
   if (inp[250]) return ['Serve il permesso', 'Tocca Consenti, poi accetta le telecamere del visore.'];
@@ -171,15 +171,15 @@ function words() {
 }
 let lastKey = '';
 function paint() {
-  const leaving = clock - leaveAt < 3000, [a, b] = words(), blocked = !!inp[250], inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, blocked, leaving].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
-  const items = blocked ? [['permesso', 'Consenti']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], ['nuovo', 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : scan ? [['nuovo', 'Ricomincia']] : [], bw = done || scan || blocked ? 260 : 222, bx = PX - 40 - items.length * bw - (items.length - 1) * 14;
+  const leaving = clock - leaveAt < 3000, [a, b] = words(), blocked = !!inp[250], inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, blocked, leaving, clock - againAt < 3000].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
+  const items = blocked ? [['permesso', 'Consenti']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], ['nuovo', clock - againAt < 3000 ? 'Sicuro?' : 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : scan ? [['nuovo', 'Ricomincia']] : [], bw = done || scan || blocked ? 260 : 222, bx = PX - 40 - items.length * bw - (items.length - 1) * 14;
   buttons = items.map(([id, label], i) => ({ id, label, x: bx + i * (bw + 14), y: 256, w: bw, h: 96, main: id === 'next' || id === 'permesso' || done })); buttons.push({ id: 'foto', label: 'Foto', x: PX - 320, y: 30, w: 132, h: 66, main: false }, { id: 'esci', label: leaving ? 'Sicuro?' : 'Esci', x: PX - 172, y: 30, w: 132, h: 66, main: leaving });
   emit({ panel: { a, b, signal: scan || inGuide ? frameNow : null, stats: `${stats.cam} img/s · ${Math.round(stats.loop)} ms`, hover, buttons, cells: scan ? Array.from({ length: 6 }, (_, i) => Array.from({ length: 9 }, (_, j) => { const s = guide.shots[i]; return s ? s.rgb[j] ? s.rgb[j].map(Math.round) : [0, 0, 0] : [0, 41, 107]; })) : null } });
 }
 function press(id, how) {
   log(`pulsante ${id} (${how})`);
   if (id === 'next') guide.next(false); else if (id === 'back') guide.back(); else if (id === 'foto') { emit({ photo: { quads: clock - faceAt < 400 ? seenFaces.map(f => f.quad) : [], text: [`${guide.mode} · mossa ${guide.idx + 1}/${guide.plan.length}: ${guide.move || '-'}`, `${frameNow.text} · luce ${Math.round(light)} · ${stats.cam} img/s · ${stats.hz} letture/s · ${Math.round(stats.loop)} ms`, guide.state || ''] } }); snapAt = clock; beep(1175, 1568); }
-  else if (id === 'esci') { if (clock - leaveAt < 3000) emit({ exit: 1 }); else { leaveAt = clock; beep(550); } } else if (id === 'permesso') emit({ permission: 1 }); else if (id === 'sopra') { over = !over; beep(550); } else if (id === 'nuovo') { guide.reset(); beep(440); }
+  else if (id === 'esci') { if (clock - leaveAt < 3000) emit({ exit: 1 }); else { leaveAt = clock; beep(550); } } else if (id === 'permesso') emit({ permission: 1 }); else if (id === 'sopra') { over = !over; beep(550); } else if (id === 'nuovo') { if (guide.mode === 'guide' && clock - againAt >= 3000) { againAt = clock; beep(550); } else { againAt = -1e9; guide.reset(); beep(440); } } // a partita in corso chiede conferma
   dirty = true;
 }
 function placePanel(now) {
@@ -199,11 +199,21 @@ const PRESS = 0.015, READY = 0.03; // il tocco scatta 15 mm prima del pannello e
 const held = [false, false], own = [false, false], aimed = [null, null], poke = [0, 1].map(() => ({ armed: false, t: -1e9 })); let cursors = [], reaching = false;
 const through = (inv, o, p) => { const a = M.pt(inv, o), b = M.pt(inv, p), dz = b[2] - a[2]; if (dz > -1e-3 || a[2] <= 0) return null; const t = -a[2] / dz; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; };
 const inside = (q, m) => Math.abs(q[0]) < PW / 2 + m && Math.abs(q[1]) < PH / 2 + m;
+// Mani sul cubo: finché una mano lo tiene, per lei il pannello non esiste. Si sblocca solo quando si stacca, dopo un attimo.
+const grip = [-1e9, -1e9]; let hold = null; // ultimo istante in cui ogni mano era sul cubo; ultimo posto in cui il cubo era in mano
+function grips(now) {
+  const tips = [0, 1].map(i => { const o = 100 + i * 12; return inp[o] && inp[o + 1] ? [inp[o + 2], inp[o + 3], inp[o + 4]] : null; }), far = (a, b) => Math.hypot(...add(a, b, -1)), seen = cube && now - cube.seen < 1000 ? cube.p : null;
+  const pair = tips[0] && tips[1] && far(tips[0], tips[1]) < 0.15; if (seen) hold = { p: seen, t: now }; else if (pair) hold = { p: mul(add(tips[0], tips[1]), 0.5), t: now };
+  const at = hold && now - hold.t < 20000 ? hold.p : null, keeper = at && !seen && tips[0] && tips[1] ? (far(tips[0], at) < far(tips[1], at) ? 0 : 1) : -1; // cubo nascosto: lo tiene la mano rimasta più vicina
+  tips.forEach((p, i) => { if (p && (pair || (at && far(p, at) < (keeper === i ? 0.25 : 0.12)))) grip[i] = now; });
+}
 function hands(now) {
+  grips(now);
   const inv = M.inv(panel.m); let ray = null, tip = null; cursors = []; reaching = false;
   for (let i = 0; i < 2; i++) {
     const o = 100 + i * 12, v = k => [inp[o + k], inp[o + k + 1], inp[o + k + 2]], gap = inp[126 + i], k = poke[i]; let id = null, at = null, close = false;
     if (gap > 0) own[i] = gap < (own[i] ? 0.03 : 0.016); else own[i] = false; const down = !!inp[124 + i] || own[i];
+    if (now - grip[i] < 300) { k.armed = false; aimed[i] = null; held[i] = down; continue; }
     if (inp[o] && inp[o + 1]) { // indice
       const q = M.pt(inv, v(2)), near = inside(q, 0.03); close = near && q[2] < 0.09 && q[2] > -0.12; if (inside(q, 0.1) && q[2] < 0.2 && q[2] > -0.12) reaching = true;
       if (!near || q[2] > READY) k.armed = q[2] > 0; // deve arrivare da davanti
@@ -251,5 +261,6 @@ self.resumed = () => { panel = null; cube = null; hist.length = 0; iso = null; p
 self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); wholeAt = clock; }; // solo per i test: salta la lettura delle facce
 self.premi = press; // solo per i test
 self.fatta = m => guide.track({ done: m }, clock); // solo per i test: mossa riconosciuta
+self.mostra = p => { cube = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], p, seen: clock, at: clock, v: [0, 0, 0] }; }; // solo per i test: cubo visto in quel punto
 self.stato = () => JSON.stringify({ kind, mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
 };
