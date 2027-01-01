@@ -2,7 +2,7 @@
 importScripts('core.js?v=19', 'track.js?v=19');
 onmessage = e => {
   const { px, w, h, roi, id } = e.data, t0 = performance.now(), X = v => (v + 0.5) * roi.w / w + roi.x - 0.5, Y = v => (v + 0.5) * roi.h / h + roi.y - 0.5;
-  const k = w / roi.w, cam = { F: e.data.f * e.data.W * k, cx: (e.data.W / 2 - roi.x) * k, cy: (e.data.H / 2 - roi.y) * k }, faces = self.Cubo.detect(px, w, h, roi.min, null, true).filter(f => self.Cubo.skew(f.quad, cam) < 0.05), full = faces.filter(f => f.n >= 7);
+  const k = w / roi.w, cam = { F: e.data.f * e.data.W * k, cx: (e.data.W / 2 - roi.x) * k, cy: (e.data.H / 2 - roi.y) * k }, faces = self.Cubo.detect(px, w, h, roi.min, null, true).filter(f => self.Cubo.skew(f.quad, cam) < 0.025), full = faces.filter(f => f.n >= 7);
   if (e.data.q ? !full.length && (!e.data.q.still || id % 2) : full.length < 3) { const o = self.Cubo.outline(px, w, h, cam, roi.min, full); if (o.length) faces.splice(0, 9, ...full, ...o); } // facce senza fessure visibili: durante la lettura sempre, in guida solo se non c'è altro, e una volta su due se la striscia è già agganciata
   const look = e.data.q || !faces[0] || faces[0].n < 8 ? null : self.Cubo.seams(faces[0], px, w, h); // aspetto del cubo, solo durante la lettura
   let light = 0, n = 0;
