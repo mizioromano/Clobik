@@ -15,26 +15,27 @@ let events = [], dirty = true; const emit = e => events.push(e), beep = (...f) =
 const jobs = new Map(); let nj = 0;
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { jobs.set(++nj, [ok, no]); emit({ solve: { id: nj, state } }); });
 self.solved = json => { const d = JSON.parse(json), j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
-const guide = new self.Guide(solve, ev => { dirty = true; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
+const guide = new self.Guide(solve, ev => { dirty = true; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => { wholeAt = clock; beep(660, 880); }, done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
 
 // ---- riconoscimento ----
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, age: 0 }, tally = { t: 0, cam: 0, det: 0 };
-let W = 1280, H = 960, F = 868, camHead = null, shotHead = null, shotAt = 0, frameAt = 0, liveAt = 0, faceAt = 0, light = 99, seenFaces = [], roi = null, roiT = 0, search = 0, jobId = 0, lastId = 0;
+let W = 1280, H = 960, F = 868, camHead = null, shotHead = null, shotAt = 0, frameAt = 0, liveAt = 0, faceAt = 0, light = 99, seenFaces = [], roi = null, roiT = 0, wholeAt = 0, search = 0, jobId = 0, lastId = 0;
 const work = [null, null, null, null], SCAN = 300, FOLLOW = 260;
 // lavoratore libero: che zona dell'ultimo fotogramma vuole leggere, e con quale domanda
 self.ask = slot => {
   if (!['scan', 'guide', 'done'].includes(guide.mode) || !shotHead) return null; const now = clock;
-  let r = roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
+  const blind = now - wholeAt, wide = blind > 600 && jobId % 2 === 0; // nessuna faccia intera da un po': una lettura su due cerca in tutta l'immagine, perché la striscia può essersi agganciata allo sfondo
+  let r = !wide && roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
   const x = Math.max(0, r.x), y = Math.max(0, r.y); r = { ...r, x, y, w: Math.min(W, r.x + r.w) - x, h: Math.min(H, r.y + r.h) - y }; if (r.w < 40 || r.h < 40) { roi = null; return null; }
   const s = Math.min(1, r.max / Math.max(r.w, r.h)), w = Math.round(r.w * s), h = Math.round(r.h * s), Q = M.mul(shotHead, camHead);
-  const j = work[slot] = { id: ++jobId, at: frameAt, shot: shotAt, roi: r, w, h, Q, ...question(Q) };
+  const j = work[slot] = { id: ++jobId, at: frameAt, shot: shotAt, roi: r, w, h, Q, ...(wide ? {} : question(Q)) };
   return JSON.stringify({ w, h, roi: r, id: j.id, W, H, f: F / W, q: j.q });
 };
 self.dropped = slot => { work[slot] = null; };
 self.result = (slot, json, ms) => {
   const j = work[slot], m = JSON.parse(json); work[slot] = null; if (!j || m.id !== j.id) return; const now = clock; tally.det++;
   stats.ms += (ms - stats.ms) * 0.1; stats.loop += (now - j.at - stats.loop) * 0.1; light = m.light;
-  if (m.id < lastId) return; lastId = m.id; seenFaces = m.faces; if (m.faces.length) faceAt = now; strip(m.fit, j, now); found(m.faces, j, now);
+  if (m.id < lastId) return; lastId = m.id; seenFaces = m.faces; if (m.faces.length) faceAt = now; if (m.faces.some(f => f.n >= 7)) wholeAt = now; strip(m.fit, j, now); found(m.faces, j, now);
 };
 
 // ---- pose ----
@@ -90,6 +91,7 @@ function question(Q) {
 function strip(r, j, now) {
   if (!r?.still || !j.q || j.q.state !== guide.state || j.q.move !== guide.move) return;
   track = { s: r.still?.c, t: r.turn?.c, th: r.turn ? r.turn.th * 57.3 : null, o: r.other?.c };
+  if (now - wholeAt > 2500) { if (live || tracker.P) { log('striscia lasciata: nessuna faccia da 2,5 s'); tracker.reset(); live = null; roi = null; } return; } // senza una faccia intera a conferma non può decidere nulla
   const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
   if (live?.t === now) { const { t } = live.P, s = Math.min(W, F * 7.4 / t[2]); roi = { x: F * t[0] / t[2] + W / 2 - s / 2, y: F * t[1] / t[2] + H / 2 - s / 2, w: s, h: s, max: FOLLOW, min: 5 }; roiT = now; } // continua a guardare lì anche se le mani coprono le facce
 }
@@ -242,7 +244,7 @@ self.frame = () => {
 };
 // tornando dopo una pausa: si riparte da dove si era, con la posizione nuova
 self.resumed = () => { panel = null; cube = null; hist.length = 0; iso = null; posed = false; roi = null; startAt = 0; dirty = true; cubeKey = ''; for (let i = 0; i < 4; i++) work[i] = null; };
-self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); }; // solo per i test: salta la lettura delle facce
+self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); wholeAt = clock; }; // solo per i test: salta la lettura delle facce
 self.premi = press; // solo per i test
 self.fatta = m => guide.track({ done: m }, clock); // solo per i test: mossa riconosciuta
 self.stato = () => JSON.stringify({ mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
