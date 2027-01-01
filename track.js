@@ -125,7 +125,7 @@ const spun = (P, n, a) => { const c = [0, 1, 2].map(j => { const e = [0, 0, 0]; 
 class Tracker {
   constructor() { this.reset(); }
   reset() { this.P = null; this.anchor = null; this.turn = null; this.others = []; this.next = 0; this.bad = 0; this.zs ||= []; this.mean ??= 0.1; this.restart(); }
-  restart() { this.turn = null; this.others = []; this.proof = 0; this.ends = 0; this.swept = -1e9; this.slow = 0; this.calm = 0; this.since = 0; this.stay = null; this.tie = 0; this.page = 0; this.found = []; this.guess = null; this.lead = 0; this.c = 1; }
+  restart() { this.turn = null; this.others = []; this.proof = 0; this.ends = 0; this.reach = 0; this.firm = true; this.swept = -1e9; this.slow = 0; this.calm = 0; this.since = 0; this.stay = null; this.tie = 0; this.page = 0; this.found = []; this.guess = null; this.lead = 0; this.c = 1; }
   // cosa chiedere per il prossimo fotogramma. carry: porta una posa dal vecchio punto di vista della testa al nuovo
   ask(state, move, carry = P => P) {
     if (state !== this.state || move !== this.move) { this.state = state; this.move = move; this.restart(); }
@@ -160,8 +160,10 @@ class Tracker {
       this.turn = t; this.lead = Math.min(20, this.lead + 1); if (Math.abs(wrap(t.th)) > 10 * RAD) layer = { f: t.f, th: wrap(t.th) }; this.tie = 0;
       if (end) { this.stay = null; if (t.c < 0.24) this.proof += Math.min(0.2, gain * Math.min(2, w)) * (speed < 9 * RAD ? 1 : 0.5); this.since ||= now; this.ends++;
         // se la striscia si è vista girare basta poco; se compare già girata servono più prove
-        if (t.c < 0.24 && (now - this.swept < 1500 ? this.proof > 0.2 : this.ends > 2 && this.proof > (this.calm > 1 ? 0.4 : 0.7)) && now - this.since >= 60) done = move; }
-      else { this.proof = Math.max(0, this.proof - 0.1); this.since = 0; this.ends = 0; if (t.c < 0.2 && Math.abs(wrap(t.th)) > 20 * RAD && Math.abs(wrap(t.th - T)) > 20 * RAD) this.swept = now; const q = near90(t.th), z = ((q % 4) + 4) % 4; // si è fermato a un altro quarto di giro
+        // ultimo mezzo giro: vale subito solo se si è visto il secondo quarto, altrimenti deve durare. Una posa sbagliata può farlo sembrare già fatto, e «risolto» detto a metà è l'errore peggiore
+        const last = C.turns(move) === 2 && C.apply(q.state, move) === C.SOLVED, seen = now - this.swept < 1500 && (!last || this.reach > 100 * RAD); this.firm = !last || seen || now - this.since >= 400;
+        if (this.firm && t.c < 0.24 && (seen ? this.proof > 0.2 : this.ends > 2 && this.proof > (this.calm > 1 ? 0.4 : 0.7)) && now - this.since >= 60) done = move; }
+      else { this.proof = Math.max(0, this.proof - 0.1); this.since = 0; this.ends = 0; if (t.c < 0.2 && Math.abs(wrap(t.th)) > 20 * RAD && Math.abs(wrap(t.th - T)) > 20 * RAD) { this.swept = now; this.reach = Math.max(this.reach, Math.abs(wrap(t.th))); } const q = near90(t.th), z = ((q % 4) + 4) % 4; // si è fermato a un altro quarto di giro
         if (z && gain > 0.05 && Math.abs(t.th - q * 90 * RAD) < 12 * RAD) { const m = C.makeMove(t.f, -z); if (this.stay?.m !== m) this.stay = { m, t: now, n: 1 }; else if ((this.stay.n += w) > 8 && now - this.stay.t > 800) done = m; } else this.stay = null; }
     } else {
       this.stay = null; this.proof = Math.max(0, this.proof - 0.05); this.since = 0; this.ends = 0; this.lead = Math.max(0, this.lead - 1);
@@ -174,7 +176,7 @@ class Tracker {
     // prova lenta: poche caselle visibili, ma per molti fotogrammi di fila danno ragione al dopo
     if (!done && t && move && r.key && !this.others.length && best < 0.24) { const k = r.key, d = k.a - k.b, good = Math.min(k.a, k.b) < 0.3 && k.n > 0.8;
       if (good && d > 0.25 && end && gain > -0.01) this.slow += w * Math.min(1, d) * Math.min(2, k.n) / 2; else if (good && d < -0.15 || !end && gain > 0.03 && t.c < 0.08) this.slow = Math.max(0, this.slow - 1.5); /* strato visto bene a un altro angolo: la mossa non è finita, anche se una lettura storta ogni tanto dice di sì */ else this.slow = Math.max(0, this.slow - 0.1);
-      if (this.slow > 5 && end) done = move; }
+      if (this.slow > 5 && end && this.firm) done = move; }
     const n = move && FR[move[0]].n, a = this.anchor && n ? twist(this.anchor, s.P, n) : 0;
     if (Math.abs(a) < 15 * RAD) this.hang = now;
     if (!this.anchor || !n || gain < -0.03 || now - this.hang > 4000) { this.anchor = s.P; this.hang = now; } else if (!layer) this.anchor = spun(s.P, n, -a * (Math.abs(a) > 15 * RAD ? 1 : Math.abs(a) > 7 * RAD ? 0.95 : 0.85));
