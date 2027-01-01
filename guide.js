@@ -183,6 +183,7 @@ class Guide {
   // esito dell'inseguimento della striscia (track.js): quando è sicuro comanda lui, il confronto delle facce resta come riserva
   track(o, now) {
     if (this.mode !== 'guide' && this.mode !== 'done') return; // anche a cubo finito: se l'ultima mossa non era stata fatta davvero, torna indietro
+    if (o.path) return this.resync({ path: o.path, state: o.path.reduce((s, m) => C.apply(s, m), this.state) }); // filo ritrovato: mosse sfuggite
     if (o.done) return o.done === this.move ? this.next(true) : this.resync({ path: [o.done], state: C.apply(this.state, o.done) });
     // se l'immagine non torna da un po', lo stato creduto è sbagliato: lascia decidere al confronto delle facce, che sa risalire a più mosse
     if (o.ok && o.sure !== false) { this.lock = now + 250; this.agree = this.rolled = 0; this.bad = []; this.badAt = 0; this.guess = null; this.still = !!o.still; if (this.doubt) { this.doubt = false; this.onChange('cover'); } }
