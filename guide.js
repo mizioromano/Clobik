@@ -177,8 +177,10 @@ class Guide {
     this.state = x.state; const back = x.path.map(m => C.makeMove(m[0], -C.turns(m))).reverse(), rest = this.plan.slice(this.idx), out = [], head = back.length;
     for (const m of [...back, ...rest]) { const l = out.at(-1); if (l && l[0] === m[0]) { out.pop(); const z = C.makeMove(m[0], C.turns(l) + C.turns(m)); if (z) out.push(z); } else out.push(m); }
     this.plan = [...this.plan.slice(0, this.idx), ...out]; this.mode = out.length ? 'guide' : 'done';
-    this.note = x.path.length === 1 && p[0]?.[0] === x.path[0][0] ? 'Continua: manca ancora un pezzo del giro.' : head > 1 ? 'Mi sono riallineato: riparti da qui.' : 'Era un’altra mossa: annullala così.';
-    this.settle(); this.onChange(out.length ? 'fix' : 'done');
+    // mezzo giro fatto in due volte: il primo quarto è giusto, quindi stesso suono di una mossa riuscita e non quello di errore
+    const half = x.path.length === 1 && p[0]?.[0] === x.path[0][0] && C.turns(p[0]) === 2 && C.turns(x.path[0]) !== 2;
+    this.note = half ? 'Bene, ancora un giro uguale.' : x.path.length === 1 && p[0]?.[0] === x.path[0][0] ? 'Continua: manca ancora un pezzo del giro.' : head > 1 ? 'Mi sono riallineato: riparti da qui.' : 'Era un’altra mossa: annullala così.';
+    this.settle(); this.onChange(!out.length ? 'done' : half ? 'auto' : 'fix');
   }
   // esito dell'inseguimento della striscia (track.js): quando è sicuro comanda lui, il confronto delle facce resta come riserva
   track(o, now) {
