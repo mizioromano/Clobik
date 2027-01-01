@@ -4,15 +4,15 @@ const $ = id => document.getElementById(id);
 const NAME = { U: 'bianca', R: 'rossa', F: 'verde', D: 'gialla', L: 'arancione', B: 'blu' };
 const CUBIE = 0.019;                 // cubo standard da 57 mm
 const PW = 0.30, PH = 0.114;         // pannello, in metri
-const BIG = 0.026, RISE = 0.3; // guida oltre il cubo vero, così le mani hanno spazio; lato di un cubetto virtuale; quanto sta sopra le mani, in radianti
+const FAR = 0.62, BIG = 0.026, RISE = 0.3; // guida oltre il cubo vero, così le mani hanno spazio; lato di un cubetto virtuale; quanto sta sopra le mani, in radianti
 // Telecamera sinistra del Quest 3 rispetto alla testa: valori tipici. Per il cubo sovrapposto, "Allinea" corregge yaw, pitch e f (distanza).
-const CAL0 = { yaw: 0, pitch: 0.19, x: 0.032, y: -0.0125, z: -0.075, lag: 90, f: 868 / 1280 }, cal = { ...CAL0 }, TUNED = ['yaw', 'pitch', 'f'];
+const CAL0 = { yaw: 0, pitch: 0.194, x: 0.032, y: -0.016, z: -0.064, lag: 90, f: 863 / 1280 }, cal = { ...CAL0 }, TUNED = ['yaw', 'pitch', 'f'];
 try { const c = JSON.parse(localStorage.getItem('clobik-cal')); if (TUNED.every(k => Math.abs(c[k] - CAL0[k]) < 0.35)) for (const k of TUNED) cal[k] = c[k]; } catch { }
 let over = false, align = false; try { over = localStorage.getItem('clobik-sopra') === '1'; } catch { }
 const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=14'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=15'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -118,7 +118,7 @@ async function revive() {
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, age: CAL0.lag, via: '' }, tally = { t: 0, cam: 0, det: 0 };
 let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, shotAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let light = 99, liveAt = 0, faceAt = 0, seenFaces = [];
-const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=14'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=15'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
 function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null, shot = now - cal.lag;
@@ -161,7 +161,7 @@ function camToHead() {
 }
 const SCAN = 300, FOLLOW = 260; // lato massimo, in pixel, della zona letta quando il cubo è già stato trovato
 const col = (m, i) => [m[i * 4], m[i * 4 + 1], m[i * 4 + 2]];
-let cube = null;                      // {x,y,z,t,seen} nel mondo, assi unitari
+let leap = 0, cube = null;                      // {x,y,z,t,seen} nel mondo, assi unitari
 function found(faces, now) {
   const F = cal.f * W, cx = W / 2, cy = H / 2, hm = headAt(tcap);
   if (!hm) return;
@@ -173,7 +173,7 @@ function found(faces, now) {
   framing(faces, now);
   const before = guide.canSee; let got = guide.see(faces, now); if (before !== guide.canSee) dirty = true;
   if (guide.mode === 'scan') {
-    if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy).sort((a, b) => a.e - b.e)[0]; anchor = M.pt(Q, mul(P.t, CUBIE)); anchorT = now; }
+    if (faces.length) { const P = C.pose(faces[0].quad, F, cx, cy).sort((a, b) => a.e - b.e)[0]; const a = M.pt(Q, mul(P.t, CUBIE)), far = Math.hypot(...add(a, col(hm, 3), -1)); if (far > 0.15 && far < 0.85) { anchor = a; anchorT = now; } }
     cube = null; return;
   }
   const lead = live && live.t === now && live; if (!got?.length && !lead) return;
@@ -185,6 +185,9 @@ function found(faces, now) {
   if (!cs.length) return;
   const near = c => cube ? dot(c.x, cube.x) + dot(c.y, cube.y) + dot(c.z, cube.z) : 0;
   let b = cs[0]; if (cs[1] && cs[1].rms < cs[0].rms * 1.7 + 0.15 && near(cs[1]) > near(cs[0])) b = cs[1];
+  const far = Math.hypot(...add(b.p, col(hm, 3), -1)); if (far < 0.15 || far > 0.85) return; // più lontano delle braccia: lettura sbagliata
+  // uno scatto improvviso si accetta solo se dura: la mano non può spostare il cubo di tanto in un fotogramma
+  if (cube && now - cube.seen < 500 && Math.hypot(...add(b.p, cube.p, -1)) > 0.07) { if (!leap || now - leap > 1000) leap = now; if (now - leap < 250) { cube.seen = now; return; } } leap = 0;
   anchor = b.p; anchorT = now;
   if (!cube || now - cube.seen > 500) { cube = { ...b, seen: now, at: tcap, v: [0, 0, 0] }; return; }
   if (headSpeed() > 1.2) { cube.seen = now; return; }   // testa in movimento rapido: tiene l'ultima posa buona
@@ -198,13 +201,14 @@ function found(faces, now) {
 const tracker = new self.Striscia.Tracker(); let live = null, camAt = null; // live: ultimo esito buono {P, layer, t}
 const steer = (T, P) => { const o = M.pt(T, [0, 0, 0]), c = [0, 1, 2].map(j => add(M.pt(T, [P.m[0][j], P.m[1][j], P.m[2][j]]), o, -1)); return { m: [0, 1, 2].map(i => c.map(v => v[i])), t: mul(M.pt(T, mul(P.t, CUBIE)), 1 / CUBIE) }; };
 function question(t) {
-  if (guide.mode !== 'guide' || !guide.move || !guide.means) { tracker.reset(); live = null; return {}; }
+  if (!['guide', 'done'].includes(guide.mode) || !guide.means) { tracker.reset(); live = null; return {}; }
   const h = headAt(t); if (!h) return {}; const Q = M.mul(h, camToHead()), T = camAt && M.mul(M.inv(Q), camAt); // posa di prima, vista da dove sta la testa ora
   const q = tracker.ask(guide.state, guide.move, T ? P => steer(T, P) : undefined); q.means = guide.means; if (stats.ms > 45 && jobId % 2) delete q.probe; return { q, Q }; // visore lento: cerca le mosse sbagliate un fotogramma sì e uno no
 }
 function strip(r, j, now) {
-  if (!r?.still || !j.q || guide.mode !== 'guide' || j.q.state !== guide.state || j.q.move !== guide.move) return;
+  if (!r?.still || !j.q || j.q.state !== guide.state || j.q.move !== guide.move) return;
   const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
+  if (live?.t === now) { const { t } = o.P, F = cal.f * W, s = Math.min(W, F * 7.4 / t[2]); roi = { x: F * t[0] / t[2] + W / 2 - s / 2, y: F * t[1] / t[2] + H / 2 - s / 2, w: s, h: s, max: FOLLOW, min: 5 }; roiT = now; } // continua a guardare lì anche se le mani coprono le facce intere
 }
 
 // ---- segnale di inquadratura ----
@@ -352,9 +356,10 @@ function press(id) {
 }
 function placePanel(now) {
   const hp = col(head, 3), fwd = norm([-head[8], 0, -head[10]]);
+  // distanza fissa: se seguisse quella misurata del cubo vero, una lettura sbagliata lo farebbe allontanare
   // di fronte, sulla linea dello sguardo verso le mani: il cubo virtuale appena sopra di esse e più lontano, il pannello sopra il cubo
   const near = anchor && now - anchorT < 2500, down = near ? add(anchor, hp, -1) : add(fwd, [0, 1, 0], -0.45), side = norm(cross(fwd, [0, 1, 0])), low = Math.max(-0.75, Math.min(-0.1, Math.atan2(down[1], Math.hypot(down[0], down[2])) + RISE)), flat = norm([down[0], 0, down[2]]);
-  let goal = add(hp, add(mul(flat, Math.cos(low)), [0, 1, 0], Math.sin(low)), Math.max(0.55, near ? Math.hypot(...down) + 0.2 : 0));
+  let goal = add(hp, add(mul(flat, Math.cos(low)), [0, 1, 0], Math.sin(low)), FAR);
   if (guide.mode === 'guide') goal = add(goal, [0, 1, 0], PH / 2 + BIG * 2.6 + 0.012); else goal = add(goal, side, 0.08);
   if (!panel) panel = { p: goal }; const d = Math.hypot(...add(goal, panel.p, -1));
   if (d > 0.08) moving = true; else if (d < 0.008) moving = false; if (moving) panel.p = add(mul(panel.p, 0.88), goal, 0.12);
