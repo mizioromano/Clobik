@@ -15,8 +15,7 @@ let events = [], dirty = true; const emit = e => events.push(e), beep = (...f) =
 const jobs = new Map(); let nj = 0;
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { jobs.set(++nj, [ok, no]); emit({ solve: { id: nj, state } }); });
 self.solved = json => { const d = JSON.parse(json), j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
-let asked = null; // mossa chiesta prima dell'evento
-const guide = new self.Guide(solve, ev => { dirty = true; const half = ev === 'fix' && asked && C.turns(asked) === 2 && /^Continua/.test(guide.note); asked = guide?.move; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => half ? beep(988) : beep(330, 262), retry: () => beep(262) })[ev]?.(); });
+const guide = new self.Guide(solve, ev => { dirty = true; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => beep(660, 880), done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
 
 // ---- riconoscimento ----
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, age: 0 }, tally = { t: 0, cam: 0, det: 0 };
@@ -75,6 +74,8 @@ function found(faces, j, now) {
 // diario dei blocchi: se la mossa non arriva entro 4 secondi, ogni 2 secondi annota che cosa vede l'app
 let stall = { idx: -1, t: 0, n: 0, seen: 0, next: 0 };
 function watch(faces, j, now) {
+  if (guide.mode === 'scan') { const k = `facce ${guide.shots.length}`; if (stall.idx !== k) stall = { idx: k, t: now, n: 0, seen: 0, next: now + 5000 }; stall.n++; if (faces.length) stall.seen++; if (now < stall.next) return;
+    log(`lettura: ${k}, in corso ${guide.cand.length}, da ${Math.round((now - stall.t) / 1000)}s: con facce ${stall.seen}/${stall.n}, ora ${faces.map(f => `${f.n}${f.known ? 'n' : ''}`).join('+') || 0}, ${frameNow.text}, ${stats.cam}/${stats.hz}/${Math.round(stats.ms)}ms`); stall.n = stall.seen = 0; stall.next = now + 5000; return; }
   if (guide.mode !== 'guide') { stall.idx = -1; return; } const k = `${guide.idx}/${guide.plan.length}`; if (stall.idx !== k) stall = { idx: k, t: now, n: 0, seen: 0, next: now + 4000 }; stall.n++; if (faces.length) stall.seen++; if (now < stall.next) return;
   const r = v => v === undefined || v === null ? '-' : Math.round(v * 100) / 100, o = guide.observe(faces), m = guide.move, a = o && m ? guide.score(guide.state, o).cost : null, b = o && m ? guide.score(C.apply(guide.state, m), o).cost : null;
   log(`fermo ${k} ${m} da ${Math.round((now - stall.t) / 1000)}s: con facce ${stall.seen}/${stall.n}, ora ${faces.map(f => f.n).join('+') || 0}, ${frameNow.text}, prima ${r(a)} dopo ${r(b)}, striscia fermo ${r(track.s)} giro ${r(track.t)} a ${r(track.th)} altro ${r(track.o)}, visibile ${guide.canSee} dubbio ${guide.doubt}, zona ${Math.round(j.roi.w)}, ${stats.cam}/${stats.hz}/${Math.round(stats.ms)}ms`); stall.n = stall.seen = 0; stall.next = now + 2000;
@@ -90,7 +91,7 @@ function strip(r, j, now) {
   if (!r?.still || !j.q || j.q.state !== guide.state || j.q.move !== guide.move) return;
   track = { s: r.still?.c, t: r.turn?.c, th: r.turn ? r.turn.th * 57.3 : null, o: r.other?.c };
   const o = tracker.feed(r, guide.move, now, j.q); camAt = j.Q; live = o.ok && o.P ? { P: o.P, layer: o.layer, t: now } : live && now - live.t < 300 ? live : null; guide.track(o, now);
-  if (live?.t === now) { const { t } = o.P, s = Math.min(W, F * 7.4 / t[2]); roi = { x: F * t[0] / t[2] + W / 2 - s / 2, y: F * t[1] / t[2] + H / 2 - s / 2, w: s, h: s, max: FOLLOW, min: 5 }; roiT = now; } // continua a guardare lì anche se le mani coprono le facce
+  if (live?.t === now) { const { t } = live.P, s = Math.min(W, F * 7.4 / t[2]); roi = { x: F * t[0] / t[2] + W / 2 - s / 2, y: F * t[1] / t[2] + H / 2 - s / 2, w: s, h: s, max: FOLLOW, min: 5 }; roiT = now; } // continua a guardare lì anche se le mani coprono le facce
 }
 guide.closest = (d, alts) => {
   if (!cube || clock - cube.seen > 1500 || !camWorld) return alts[0];
@@ -241,7 +242,8 @@ self.frame = () => {
 };
 // tornando dopo una pausa: si riparte da dove si era, con la posizione nuova
 self.resumed = () => { panel = null; cube = null; hist.length = 0; iso = null; posed = false; roi = null; startAt = 0; dirty = true; cubeKey = ''; for (let i = 0; i < 4; i++) work[i] = null; };
-self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); asked = guide.move; }; // solo per i test: salta la lettura delle facce
+self.prova = (state, plan) => { guide.means = Object.fromEntries([...C.FACES].map(f => [f, [...C.REFLAB[f]]])); guide.state = state; guide.plan = plan; guide.idx = 0; guide.mode = 'guide'; guide.settle(); }; // solo per i test: salta la lettura delle facce
+self.premi = press; // solo per i test
 self.fatta = m => guide.track({ done: m }, clock); // solo per i test: mossa riconosciuta
 self.stato = () => JSON.stringify({ mode: guide.mode, idx: guide.idx, len: guide.plan.length, state: guide.state, move: guide.move, shots: guide.shots.length, cube, panel: panel && panel.p, stats, shown: shown3 });
 };

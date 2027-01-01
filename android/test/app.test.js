@@ -12,7 +12,9 @@ const M4 = (x, y, z, t) => [...x, 0, ...y, 0, ...z, 0, ...t, 1], rx = (v, a) => 
 const camHead = M4(rx([1, 0, 0], -PITCH), rx([0, -1, 0], -PITCH), rx([0, 0, -1], -PITCH), [-0.032, -0.0125, -0.075]), mul4 = (a, b) => { const o = []; for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o.push([0, 1, 2, 3].reduce((s, k) => s + a[k * 4 + r] * b[c * 4 + k], 0)); return o; };
 const headAt = t => { const y = 0.05 * Math.sin(t / 1700), p = -0.42 + 0.03 * Math.sin(t / 1300), q = v => C.rotAbout(rx(v, p), [0, 1, 0], y); return M4(q([1, 0, 0]), q([0, 1, 0]), q([0, 0, 1]), [0.01 * Math.sin(t / 1100), 1.5, 0]); };
 // MEZZI=1: solo mezzi giri, fatti in due quarti con una pausa in mezzo, come li fa la persona sul Quest
-const HALF = !!process.env.MEZZI; let real = C.SOLVED; for (let i = 0; i < (HALF ? 9 : 20); i++) real = C.apply(real, pick(HALF ? C.MOVES.filter(m => m[1] === '2') : C.MOVES));
+// DUE=1: finita la partita tocca Nuovo cubo, mostra il cubo risolto per 12 s e poi un cubo mescolato
+const DUE = !!process.env.DUE; let again = 0;
+const HALF = !!process.env.MEZZI; let real = C.SOLVED; for (let i = 0; i < (DUE ? 2 : HALF ? 9 : 20); i++) real = C.apply(real, pick(HALF ? C.MOVES.filter(m => m[1] === '2') : C.MOVES));
 const VIEW = [[-.55, .5, .08], [.9, .45, -.1], [2.45, -.55, .12], [-2.4, -.5, 0], [1.8, .5, .3], [.3, -1.05, .1]];
 let Rc = null, vi = 0, vt = 0, turn = null, idx = -1, doneAt = 0, late = [], lost = 0, looks = 0, far = [0, 9], st = {}, solveQ = null, lastRt = 0, resolved = null;
 const euler = ([y, p, r]) => [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v => C.rotAbout(rx(C.rotAbout(v, [0, 1, 0], y), p), [0, 0, 1], r)); // colonne
@@ -45,7 +47,10 @@ const work = [null, null]; let camT = 0, T0 = 1000, calc = 0, calcN = 0, frames 
       else if (!turn && s.state === real) { turn = { m: s.move, t: t + 300, d: 400 }; doneAt = 0; }
       else if (!turn && doneAt && t - Math.max(doneAt, looks) > 1500) { vi++; looks = t; if (process.env.DBG) console.log('cambio vista', s.move); }
     }
-    st = s; if (s.mode === 'done') { resolved = t; break; }
+    st = s; if (DUE && again && real === C.SOLVED && (s.mode === 'done' || t - again > 12000)) { console.log(`cubo già risolto: ${s.mode === 'done' ? 'riconosciuto' : 'NON riconosciuto'} in ${((t - again) / 1000).toFixed(1)} s`); for (let i = 0; i < 20; i++) real = C.apply(real, pick(C.MOVES)); main.premi('nuovo', 'prova'); again = t; }
+    if (DUE && s.mode === 'guide' && again) { console.log(`seconda partita: lettura in ${((t - again) / 1000).toFixed(1)} s, stato giusto: ${s.state === real}`); process.exit(s.state === real ? 0 : 1); }
+    if (DUE && s.mode === 'done' && !again) { console.log('prima partita finita'); main.premi('nuovo', 'prova'); again = t; continue; }
+    if (s.mode === 'done' && !again) { resolved = t; break; }
   }
   late.sort((a, b) => a - b); const good = resolved && real === C.SOLVED;
   console.log(JSON.stringify({ risolto: !!good, secondi: resolved && Math.round((resolved - T0) / 1000), mossa: `${st.idx}/${st.len}`, 'ritardo mediano ms': late[late.length >> 1] | 0, 'oltre 1 s': late.filter(x => x > 1000).length, 'letture con stato diverso': lost, 'distanza cubo virtuale m': far.map(x => x.toFixed(2)).join(' max, ') + ' min', 'calcolo ms': +(calc / calcN).toFixed(1), 'frame() ms': +(jsMs / frames).toFixed(2) }));
