@@ -42,7 +42,7 @@ async function run(n, hard, flaws, still, hands) {
   let V = view(), finger = {}, wrongState = 0, rescans = 0, first = 240, lag = 0, maxLag = 0, sinceMove = 0, moves = 0, badShow = 0, shown = 0, wasGuide = false, start = clock;
   const grip = () => { const memo = {}; HANDS = { turning: false, cover: (f, m) => memo[f] ||= R() < 0.75 ? m : [], side: Object.fromEntries([...C.FACES].map(f => [f, R() < 0.35 ? Array(9).fill(1) : Array.from({ length: 9 }, () => R() < 0.3)])) }; };
   const turnView = () => { V = view(); if (hands) grip(); esp = hands ? 0.3 + R() * 0.35 : 0.5 + R() * 0.55; finger = {}; storti = {}; if (hands === 2 && g.mode === 'guide') for (let i = 0; i < 54; i++) if (i % 9 !== 4 && R() < 0.05) storti[i] = pick([...C.FACES]); for (const f of C.FACES) if (R() < 0.5) finger[f] = C.VIEW[f][0][pick([0, 1, 2, 3, 5, 6, 7, 8])]; };
-  let puzzled = 0, asked = 0, shownBy = 0, nextView = 0, nextMove = 0;
+  let stuckAt = 0, puzzled = 0, asked = 0, shownBy = 0, nextView = 0, nextMove = 0;
   while (clock - start < 240000) {
     clock += 33; await 0; await 0; await 0;
     if (g.mode === 'scan' && nextView > clock + 5000) nextView = clock;
@@ -57,6 +57,7 @@ async function run(n, hard, flaws, still, hands) {
     }
     g.see(hands && clock - before < 500 && R() < 0.6 ? [] : look(real, V, light, tint, finger, hard), clock); await new Promise(r => setImmediate(r));
     if (g.mode === 'guide' && real === lastReal && g.state !== real && lastIdx >= 0 && wasState === real) alone++; lastReal = real; lastIdx = g.mode === 'guide' ? g.idx : -1; if (wasState && g.mode === 'guide' && g.state !== wasState && lastMode === 'guide') { changes++; if (g.state !== real) wrongTurn++; } var wasState = g.state, lastMode = g.mode;
+    if (g.help) { if (!(stuckAt ||= clock)) ; else if (clock - stuckAt > 15000) { g.reset(); stuckAt = 0; } } else stuckAt = 0; // dopo 15 s la persona tocca Rileggi
     if (g.mode === 'guide') {
       if (!wasGuide) { wasGuide = true; first = Math.min(first, (clock - start) / 1000); nextMove = clock + 1500; if (g.state !== real) wrongState++; }
       if (!g.doubt) { shown++; if (g.state !== real) { badShow++; lag += 33; maxLag = Math.max(maxLag, lag); } else lag = 0; } else lag = 0;

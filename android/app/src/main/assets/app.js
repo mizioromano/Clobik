@@ -164,6 +164,7 @@ function words() {
   }
   if (guide.mode === 'solving') return ['Calcolo la soluzione…', ''];
   if (guide.mode === 'done') return ['Cubo risolto!', guide.plan.length ? `Fatto in ${guide.plan.length} mosse.` : 'Era già in ordine: mescolalo e tocca Nuovo cubo.'];
+  if (guide.doubt && guide.help) return ['Non ritrovo il filo', 'Mostrami altre due o tre facce con calma. Se non basta, tocca Rileggi.'];
   if (guide.doubt) return ['Un attimo, mi riallineo', 'Non girare gli strati: fammi vedere bene il cubo da un altro lato.'];
   const m = guide.move, t = C.turns(m), what = `Faccia ${NAME[m[0]]}: ${t === 2 ? 'mezzo giro' : t === 3 ? 'antiorario' : 'orario'}`;
   if (frameNow.ok && guide.canSee === false) return [`Mostrami la faccia ${NAME[m[0]]}`, `Da qui non vedrei la mossa. Poi: ${what.toLowerCase()}.`];
