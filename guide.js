@@ -9,7 +9,7 @@ const gap = (a, b, ok) => { let s = 0, n = 0; for (let i = 0; i < 9; i++) if (a[
 
 class Guide {
   constructor(solve, onChange) { this.solve = solve; this.onChange = onChange; this.reset(); }
-  reset() { this.mode = 'scan'; this.shots = []; this.cand = []; this.pairs = []; this.state = ''; this.plan = []; this.idx = 0; this.means = null; this.note = ''; this.hold = null; this.canSee = undefined; this.unsure = false; this.odds = this.unsureAt = 0; this.err = Array(54).fill(0); this.settle(); this.mute = 0; this.run = (this.run || 0) + 1; }
+  reset() { this.mode = 'scan'; this.shots = []; this.cand = []; this.pairs = []; this.state = ''; this.plan = []; this.idx = 0; this.means = null; this.note = ''; this.hold = null; this.canSee = undefined; this.unsure = false; this.odds = this.unsureAt = 0; this.wipe(); this.tries = 0; this.help = false; this.settle(); this.mute = 0; this.run = (this.run || 0) + 1; }
   get move() { return this.mode === 'guide' ? this.plan[this.idx] : null; }
 
   // faces: [{rgb, ok, n, quad, pts}] -> stesse facce con f, k quando identificate
@@ -84,8 +84,13 @@ class Guide {
     this.note = ''; this.idx = 0; this.mode = this.plan.length ? 'guide' : 'done'; this.settle(); this.onChange('ready');
   }
   // applica una mossa allo stato e agli errori accumulati per casella
-  turn(m) { const id = C.apply(String.fromCharCode(...Array(54).keys()), m); this.err = [...id].map(c => this.err[c.charCodeAt(0)]); }
-  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.mute = performance.now() + 150; }
+  turn(m) { const id = C.apply(String.fromCharCode(...Array(54).keys()), m); this.err = [...id].map(c => this.err[c.charCodeAt(0)]); this.tally = [...id].map(c => this.tally[c.charCodeAt(0)]); }
+  wipe() { this.err = Array(54).fill(0); this.tally = Array.from({ length: 54 }, () => ({ n: 0 })); } // tally: colore visto davvero in ogni casella, segue le mosse come err
+  tell(o, a) { // solo letture con una spiegazione sola
+    if (a.alts.length !== 1 || a.cost > 4) return; const w = a.alts[0];
+    [w, ...w.rest].forEach((q, j) => { if (q.tie) return; const s = o.seen[j], v = C.VIEW[q.f][q.k]; for (let i = 0; i < 9; i++) if (s.ok[i]) { const c = this.tally[v[i]]; if (c.n > 40) for (const k in c) c[k] /= 2; c.n++; for (const f of C.FACES) c[f] = (c[f] || 0) + s.T[i][f]; } });
+  }
+  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.memo = []; this.mute = performance.now() + 150; }
   next(auto) {
     if (this.mode !== 'guide') return;
     this.turn(this.plan[this.idx]); this.state = C.apply(this.state, this.plan[this.idx++]); this.note = '';
@@ -195,12 +200,30 @@ class Guide {
     if (!(a.alts.length === 1 && a.cost < 3)) return false;
     const w = a.alts[0], grip = this.idx + w.f + w.k; if (grip !== this.errGrip) { this.errGrip = grip; this.errBase = [...this.err]; } // un riflesso in una sola posizione non basta: serve lo stesso errore in almeno tre
     [w, ...w.rest].forEach((q, j) => { const s = o.seen[j], v = C.VIEW[q.f][q.k]; if (!q.tie) for (let i = 0; i < 9; i++) if (s.ok[i]) this.err[v[i]] = Math.min(this.errBase[v[i]] + 0.24, this.err[v[i]] + (s.T[i][this.state[v[i]]] - this.err[v[i]]) * 0.05); });
-    if (this.err.filter(e => e > 0.65).length > 1) { this.reset(); this.note = 'Qualche colore non torna: mostrami di nuovo le facce.'; this.onChange('retry'); return true; }
+    if (this.err.filter(e => e > 0.65).length > 1) return this.rescue();
     return false;
+  }
+  // Ciò che si vede non torna da tempo. La partita non si butta mai via da sola: prima si cercano le mosse sfuggite, poi due colori scambiati nella lettura iniziale; se non basta si chiede aiuto.
+  // Ricominciare la lettura lo decide solo la persona, con il pulsante.
+  rescue() {
+    const all = this.memo, obs = all.filter((_, i) => i % Math.ceil(all.length / 8) === 0), mean = s => obs.reduce((t, o) => t + this.score(s, o).cost, 0) / Math.max(1, obs.length), now = mean(this.state);
+    if (obs.length > 3) {
+      const x = this.explain(obs, 2); if (x?.path && mean(x.state) < now - 0.7) { this.memo = []; this.tries = 0; this.resync(x); this.wipe(); return true; }
+      const s = [...this.state]; this.tally.forEach((c, i) => { if (i % 9 === 4 || c.n < 4 || c[s[i]] / c.n < 0.5) return; const b = [...C.FACES].sort((p, q) => c[p] - c[q])[0]; if (c[b] / c.n < 0.2) s[i] = b; });
+      const fixed = s.join(''); if (fixed !== this.state && !C.check(fixed) && mean(fixed) < now * 0.4) { this.memo = []; this.tries = 0; this.wipe(); this.replan(fixed); return true; }
+    }
+    this.err = this.err.map(e => e * 0.75); this.errGrip = null; this.lock = 0; this.doubt = true; if (++this.tries > 2) this.help = true; this.onChange('cover'); return false;
+  }
+  // stessa partita, stato corretto: ricalcola le mosse che mancano
+  async replan(state) {
+    const run = this.run; this.state = state; this.mode = 'solving'; this.onChange('solving');
+    try { const plan = await this.solve(state); if (run !== this.run) return; this.plan = plan; this.idx = 0; this.note = 'Ho corretto un colore letto male: riparti da qui.'; this.mode = plan.length ? 'guide' : 'done'; this.settle(); this.onChange(plan.length ? 'ready' : 'done'); }
+    catch { if (run === this.run) { this.reset(); this.onChange('retry'); } }
   }
   follow(faces, now) {
     const o = this.observe(faces); if (!o) return [];
-    const a = this.score(this.state, o, true), after = this.move && C.apply(this.state, this.move), b = after ? this.score(after, o, true) : { cost: 99, alts: [] };
+    const fresh = o.cells >= 8 && !(now - this.memoAt < 120); if (fresh) { this.memoAt = now; this.memo.push({ ...o, t: now }); } while (this.memo.length > 70 || now - this.memo[0]?.t > 12000) this.memo.shift();
+    const a = this.score(this.state, o, true), after = this.move && C.apply(this.state, this.move), b = after ? this.score(after, o, true) : { cost: 99, alts: [] }; if (fresh && a.cost <= b.cost) this.tell(o, a);
     const pick = a.cost <= b.cost ? a : b, limit = 1.5 + 0.4 * (o.seen.length - 1), out = [];
     if (pick.cost <= limit) { // posa: fra le letture equivalenti sceglie quella più vicina all'ultima vista
       const w = pick.alts.length > 1 && this.closest ? this.closest(o.seen[0].d, pick.alts) : pick.alts[0];
@@ -232,7 +255,7 @@ class Guide {
       const seenBefore = this.sure >= 3; if (this.agree >= (seenBefore ? 6 : 11) && now - this.agreeAt >= (seenBefore ? 300 : 700)) this.next(true); return out; }
     this.agree = Math.max(0, this.agree - (gain < -0.7 ? 3 : 0.3)); if (!this.agree) this.agreeAt = 0; if (gain < -0.7 && a.cost <= limit) this.sure++;
     if (a.cost <= b.cost && this.check(a, o)) return [];
-    if (a.cost <= limit && a.cost <= b.cost) { this.good++; this.bad = []; if (this.good > 2) { this.guess = null; this.badAt = 0; this.doubt = false; } return out; }
+    if (a.cost <= limit && a.cost <= b.cost) { this.good++; this.bad = []; if (this.good > 2) { this.guess = null; this.badAt = 0; this.doubt = false; if (this.good > 8) { this.tries = 0; this.help = false; } } return out; }
     this.good = 0;
     if (a.cost <= limit) return out;
     // ciò che si vede non corrisponde né a prima né a dopo la mossa
@@ -245,7 +268,7 @@ class Guide {
       if (x?.path) { const key = x.path.join(), plan = this.plan.slice(this.idx, this.idx + x.path.length).join() === key; if (this.guess?.key !== key) this.guess = { key, t: now, n: 1 }; else if (++this.guess.n >= 3 && now - this.guess.t >= (plan ? 600 : 1000)) { this.resync(x); return out; } } else this.guess = null;
       this.doubt = age > 600;
     }
-    if (age > 12000 && this.count > 80) { this.reset(); this.note = 'Avevo perso il filo: mostrami di nuovo le facce.'; this.onChange('retry'); return []; }
+    if (age > 12000 && this.count > 80) { this.badAt = now; this.count = 0; if (this.rescue()) return []; }
     return out;
   }
 }
