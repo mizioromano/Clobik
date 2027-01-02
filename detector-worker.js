@@ -1,5 +1,5 @@
 // Riconoscimento fuori dal ciclo grafico. Riceve la zona da guardare già ridotta (rgb sfocato, bordi nell'alfa) e restituisce le facce in pixel del fotogramma.
-importScripts('core.js?v=20', 'track.js?v=20');
+importScripts('core.js?v=21', 'track.js?v=21');
 onmessage = e => {
   const { px, w, h, roi, id } = e.data, t0 = performance.now(), X = v => (v + 0.5) * roi.w / w + roi.x - 0.5, Y = v => (v + 0.5) * roi.h / h + roi.y - 0.5;
   const k = w / roi.w, cam = { F: e.data.f * e.data.W * k, cx: (e.data.W / 2 - roi.x) * k, cy: (e.data.H / 2 - roi.y) * k, lamp: e.data.lamp }, faces = self.Cubo.detect(px, w, h, roi.min, null, true).filter(f => self.Cubo.skew(f.quad, cam) < 0.025), full = faces.filter(f => f.n >= 7);

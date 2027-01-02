@@ -26,7 +26,7 @@ class Guide {
   lamp(faces, now) {
     for (const d of faces) if (d.n >= 7 && !(now - this.poolAt < 100)) { this.poolAt = now; d.rgb.forEach((p, i) => { if (d.ok[i] && Math.max(...p) > 24) this.pool.push(p); }); } while (this.pool.length > 270) this.pool.shift();
     if (this.pool.length < 27 || now - this.lampAt < (this.lit ? 700 : 250)) return; this.lampAt = now;
-    const few = this.pool.filter((_, i) => i % Math.ceil(this.pool.length / 54) === 0), r = C.guessLight(few, this.lit && this.light), old = this.light; if (r.c > 9) return;
+    const few = this.pool.filter((_, i) => i % Math.ceil(this.pool.length / 54) === 0), r = C.guessLight(few, this.lit && this.light), old = this.light; if (r.c > 9 && !this.lit) return; // dopo la prima stima si corregge sempre: una stima sbagliata tenuta ferma bloccava la lettura
     this.lit = true; if (Math.max(Math.abs(Math.log(r.light[0] / old[0])), Math.abs(Math.log(r.light[2] / old[2]))) < 0.05) return;
     this.light = r.light; for (const c of [...this.shots, ...this.cand]) c.L = c.rgb.map(p => p && this.day(p)); this.dirtyShots = true;
   }
@@ -49,7 +49,7 @@ class Guide {
       if (old) { d.known = true; d.clear = turned.every(t => t.k === old.k || gap(old.s.L, t.L, t.ok) > gap(old.s.L, old.L, old.ok) + 5); d.shot = old.i; d.turn = old.k; old.s.seen++; if (old.s.L.includes(null) || old.s.num.some(n => n < 12)) this.fill(old.s, old); continue; }
       const c4 = turned[0].L[4];
       // stesso centro di una faccia già letta ma caselle diverse: una delle due è sbagliata, resta quella vista più volte
-      const rival = this.shots.findIndex(s => s.L[4] && C.nearest(s.L[4], C.REFLAB) === C.nearest(c4, C.REFLAB) && C.dist(s.L[4], c4) < 20);
+      const rival = this.shots.findIndex(s => s.L[4] && C.nearest(s.L[4], C.REFLAB) === C.nearest(c4, C.REFLAB) && C.dist(s.L[4], c4) < 11); // oltre, sono due centri diversi: rosso e arancione distano 16 e con una lampada possono sembrare entrambi arancioni
       const hit = best(this.cand, 8), c = hit?.s || { all: d.rgb.map(() => []), num: Array(9).fill(0), t: now }, h = hit || turned[0];
       if (!hit) this.cand.push(c);
       c.t = now; this.fill(c, h);

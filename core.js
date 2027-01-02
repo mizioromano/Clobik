@@ -129,7 +129,7 @@ const FAR = { U: 18, L: 21, R: 26, D: 30, F: 36, B: 36 }, unclear = (l, means) =
 // Luce della stanza: di quanto il rosso e il blu sono più forti o più deboli che di giorno (una lampada calda fa sembrare giallo il bianco e arancione il rosso).
 // Fra tutte le luci possibili sceglie quella con cui i colori visti somigliano di più ai sei del cubo; near: stima di prima, basta cercare lì intorno.
 function guessLight(list, near) {
-  const cost = (a, b) => { const e = list.map(p => { const l = lab([p[0] / Math.exp(a), p[1], p[2] / Math.exp(b)]); let m = 20; for (const f of FACES) m = Math.min(m, dist(l, REFLAB[f])); return m; }); return e.reduce((t, x) => t + x, 0) / e.length + 3 * (a * a + b * b); };
+  const cost = (a, b) => { const e = list.map(p => { const l = lab([p[0] / Math.exp(a), p[1], p[2] / Math.exp(b)]); let m = 20; for (const f of FACES) m = Math.min(m, dist(l, REFLAB[f])); return m; }); return e.reduce((t, x) => t + x, 0) / e.length + 3 * (a * a + b * b) + 60 * (Math.max(0, b - 0.12) ** 2 + Math.max(0, -0.12 - a) ** 2); }; // le lampade tolgono blu e aggiungono rosso, quasi mai il contrario
   const scan = (a0, b0, ra, rb, st, best) => { for (let a = a0 - ra; a <= a0 + ra + 1e-9; a += st) for (let b = b0 - rb; b <= b0 + rb + 1e-9; b += st) { const c = cost(a, b); if (c < best.c) best = { c, a, b }; } return best; };
   let k = near ? scan(Math.log(near[0]), Math.log(near[2]), 0.08, 0.08, 0.08, { c: 1e9 }) : { c: 1e9 };
   if (!near || k.c > 5) k = scan(0, -0.3, 0.36, 0.6, 0.12, k);
