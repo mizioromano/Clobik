@@ -42,6 +42,7 @@ await pg.evaluate(([PITCH,NOBLACK,MUOVI])=>{
       const x=(now-sim.at-700)/450;if(!sim.done){if(x>=1){sim.real=C.apply(sim.real,sim.mv);sim.done=true;sim.tdone=now}else if(x>0){const k=C.turns(sim.mv);layer={f:sim.mv[0],ang:(k===3?1:-k)*Math.PI/2*x}}}
       else if(now-sim.tdone>1200){sim.view=(sim.view+1)%6;sim.tdone=now;sim.log.push('gira '+sim.mv)}
     }
+    if(q.mode==='check'&&now-sim.tdone>1800){sim.view=(sim.view+1)%6;sim.tdone=now} // mosse finite: la persona mostra le facce
     G.cube(g,{m,t},{f:868,cx:640,cy:480},sim.real,layer,pal,NOBLACK);
     // dita sui bordi
     g.fillStyle='#c98f6c';for(const s of[-1,1]){const P=G.proj({f:868,cx:640,cy:480},G.toCam({m,t},[0,0,0]));g.beginPath();g.ellipse(P[0]+s*85,P[1]+60*Math.sin(now/1400),34,17,s*-0.5,0,7);g.fill()}

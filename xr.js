@@ -12,7 +12,7 @@ let over = false, align = false; try { over = localStorage.getItem('clobik-sopra
 const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 
 // ---- risolutore ----
-const solver = new Worker('solver-worker.js?v=20'), jobs = new Map(); let nj = 0, solverErr = null;
+const solver = new Worker('solver-worker.js?v=21'), jobs = new Map(); let nj = 0, solverErr = null;
 solver.onmessage = ({ data: d }) => { const j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
 solver.onerror = e => { solverErr = new Error(e.message || 'worker'); for (const j of jobs.values()) j[1](solverErr); jobs.clear(); };
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { if (solverErr) return no(solverErr); jobs.set(++nj, [ok, no]); solver.postMessage({ id: nj, state }); });
@@ -118,7 +118,7 @@ async function revive() {
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, again: 0, age: CAL0.lag, via: '' }, tally = { t: 0, cam: 0, det: 0 };
 let eye = null, W = 1280, H = 960, frameNo = 0, grabbed = 0, frameAt = 0, shotAt = 0, lastId = 0, jobId = 0, search = 0, roi = null, roiT = 0, tcap = 0;
 let light = 99, liveAt = 0, faceAt = 0, wholeAt = 0, seenFaces = [];
-const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=20'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
+const dets = [0, 1].map(() => { const w = new Worker('detector-worker.js?v=21'), d = { w, job: null }; w.onmessage = e => result(d, e.data); w.onerror = e => { log(`Riconoscimento: ${e.message}`); d.job = null; }; return d; });
 function push(now) {
   // 1. fotogramma nuovo -> texture (l'anteprima si aggiorna subito)
   const tr = stream?.getVideoTracks()[0], alive = tr?.readyState === 'live' && !tr.muted; let src = null, shot = now - cal.lag;
@@ -127,9 +127,9 @@ function push(now) {
   if (src) { try { eye.load(src, W, H); frameNo++; frameAt = liveAt = now; shotAt = shot; tally.cam++; } finally { fresh?.close(); fresh = null; } }
   else if (camId && now - Math.max(liveAt, startAt) > 2500) revive();
   // 2. pixel pronti -> worker
-  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id, W, H, f: cal.f, q: j.q }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
+  for (const d of dets) { const j = d.job; if (j && !j.sent) { const px = eye.take(j.read); if (px) { j.sent = true; d.w.postMessage({ px, w: j.w, h: j.h, roi: j.roi, id: j.id, W, H, f: cal.f, q: j.q, lamp: guide.lamped }, [px.buffer]); } } if (d.job && now - d.job.t > 3000) d.job = null; }
   // 3. worker libero -> chiede la zona del cubo nell'ultimo fotogramma
-  const d = dets.find(d => !d.job); if (!d || grabbed === frameNo || !['scan', 'guide', 'done'].includes(guide.mode)) return;
+  const d = dets.find(d => !d.job); if (!d || grabbed === frameNo || !['scan', 'guide', 'check', 'done'].includes(guide.mode)) return;
   const wide = now - wholeAt > 600 && jobId % 2 === 0; // nessuna faccia intera da un po': una lettura su due cerca in tutta l'immagine, perché la striscia può essersi agganciata allo sfondo
   let r = !wide && roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
   const x = Math.max(0, r.x), y = Math.max(0, r.y); r = { ...r, x, y, w: Math.min(W, r.x + r.w) - x, h: Math.min(H, r.y + r.h) - y }; if (r.w < 40 || r.h < 40) { roi = null; return; }
@@ -202,7 +202,7 @@ function found(faces, now) {
 const tracker = new self.Striscia.Tracker(); let live = null, camAt = null; // live: ultimo esito buono {P, layer, t}
 const steer = (T, P) => { const o = M.pt(T, [0, 0, 0]), c = [0, 1, 2].map(j => add(M.pt(T, [P.m[0][j], P.m[1][j], P.m[2][j]]), o, -1)); return { m: [0, 1, 2].map(i => c.map(v => v[i])), t: mul(M.pt(T, mul(P.t, CUBIE)), 1 / CUBIE) }; };
 function question(t) {
-  if (!['guide', 'done'].includes(guide.mode) || !guide.means) { tracker.reset(); live = null; return {}; }
+  if (!['guide', 'check', 'done'].includes(guide.mode) || !guide.means) { tracker.reset(); live = null; return {}; }
   const h = headAt(t); if (!h) return {}; const Q = M.mul(h, camToHead()), T = camAt && M.mul(M.inv(Q), camAt); // posa di prima, vista da dove sta la testa ora
   const q = tracker.ask(guide.state, guide.move, T ? P => steer(T, P) : undefined); q.means = guide.means; if (stats.ms > 45 && jobId % 2) delete q.probe; return { q, Q }; // visore lento: cerca le mosse sbagliate un fotogramma sì e uno no
 }
@@ -228,7 +228,7 @@ function framing(faces, now) {
 // ---- cubo virtuale: colori fermi. Lo strato gira una volta sola, quando la mossa è stata fatta davvero sul cubo reale. ----
 const TURN = 300; let shown3 = '', spins = [], spin = null; // stato disegnato, mosse da mostrare, mossa in corso
 function shownCube(now) {
-  if (!['guide', 'done'].includes(guide.mode) || !guide.state) { shown3 = ''; spins = []; spin = null; return null; }
+  if (!['guide', 'check', 'done'].includes(guide.mode) || !guide.state) { shown3 = ''; spins = []; spin = null; return null; }
   if (!shown3) shown3 = guide.state;
   let end = shown3; if (spin) end = C.apply(end, spin.m); for (const m of spins) end = C.apply(end, m);
   if (end !== guide.state) { // una mossa, o due se ne sono state fatte due di fila; altrimenti (riallineamento lungo) si aggiorna e basta
@@ -319,6 +319,7 @@ function words() {
   }
   if (guide.mode === 'scan') return [n ? `${n} facce lette su 6` : 'Guarda il cubo', guide.covered ? 'Sposta le dita: una casella è coperta.' : guide.note || (n ? 'Giralo e mostrami le altre, in qualsiasi ordine.' : 'Tienilo davanti a te, a circa 35 cm.')];
   if (guide.mode === 'solving') return ['Calcolo la soluzione…', ''];
+  if (guide.mode === 'check') return ['Mosse finite', guide.note || 'Fammi vedere due facce vicine, intere: controllo che sia in ordine.'];
   if (guide.mode === 'done') return ['Cubo risolto!', guide.plan.length ? `Fatto in ${guide.plan.length} mosse.` : 'Era già in ordine: mescolalo e tocca Nuovo cubo.'];
   if (guide.doubt && guide.help) return ['Non ritrovo il filo', 'Mostrami altre due o tre facce con calma. Se non basta, tocca Rileggi.'];
   if (guide.doubt) return ['Un attimo, mi riallineo', 'Non girare gli strati: fammi vedere bene il cubo da un altro lato.'];
@@ -330,10 +331,10 @@ function words() {
 }
 let lastKey = '';
 function paint(gl) {
-  const [a, b] = words(), inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done';
-  const items = align ? [['zero', 'Azzera'], ['salva', 'Salva']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], over ? ['allinea', 'Allinea'] : ['nuovo', 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : scan ? [['nuovo', 'Ricomincia']] : [];
+  const [a, b] = words(), inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', check = guide.mode === 'check';
+  const items = align ? [['zero', 'Azzera'], ['salva', 'Salva']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], over ? ['allinea', 'Allinea'] : ['nuovo', 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : check ? [['nuovo', 'Rileggi'], ['back', 'Indietro']] : scan ? [['nuovo', 'Ricomincia']] : [];
   const key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, align].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
-  const g = pg, W = pc.width, H = pc.height, signal = scan || inGuide, tint = frameNow.ok ? '#2fe07f' : '#ffd500'; g.clearRect(0, 0, W, H);
+  const g = pg, W = pc.width, H = pc.height, signal = scan || inGuide || check, tint = frameNow.ok ? '#2fe07f' : '#ffd500'; g.clearRect(0, 0, W, H);
   g.fillStyle = '#0046ad'; g.beginPath(); g.roundRect(8, 8, W - 16, H - 16, 40); g.fill(); if (signal) { g.strokeStyle = tint; g.lineWidth = 14; g.stroke(); }
   const x = 44, room = W - x - 40; g.textBaseline = 'alphabetic';
   const fit = (s, px, wt) => { do g.font = `${wt} ${px}px Rubik, sans-serif`; while (g.measureText(s).width > room && (px -= 2) > 20); };

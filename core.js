@@ -126,6 +126,15 @@ const REFLAB = Object.fromEntries([...FACES].map(f => [f, lab(REF[f])]));
 const nearest = (l, means) => { let m = 'U', d = 1e9; for (const f of FACES) { const e = dist(l, means[f]); if (e < d) { d = e; m = f; } } return m; };
 // Pelle e riflessi cadono fra bianco, arancione e rosso ma lontani da tutti e tre; blu e verde invece cambiano molto da cubo a cubo.
 const FAR = { U: 18, L: 21, R: 26, D: 30, F: 36, B: 36 }, unclear = (l, means) => { const f = nearest(l, means); return dist(l, means[f]) > FAR[f]; };
+// Luce della stanza: di quanto il rosso e il blu sono più forti o più deboli che di giorno (una lampada calda fa sembrare giallo il bianco e arancione il rosso).
+// Fra tutte le luci possibili sceglie quella con cui i colori visti somigliano di più ai sei del cubo; near: stima di prima, basta cercare lì intorno.
+function guessLight(list, near) {
+  const cost = (a, b) => { const e = list.map(p => { const l = lab([p[0] / Math.exp(a), p[1], p[2] / Math.exp(b)]); let m = 20; for (const f of FACES) m = Math.min(m, dist(l, REFLAB[f])); return m; }); return e.reduce((t, x) => t + x, 0) / e.length + 3 * (a * a + b * b) + 60 * (Math.max(0, b - 0.12) ** 2 + Math.max(0, -0.12 - a) ** 2); }; // le lampade tolgono blu e aggiungono rosso, quasi mai il contrario
+  const scan = (a0, b0, ra, rb, st, best) => { for (let a = a0 - ra; a <= a0 + ra + 1e-9; a += st) for (let b = b0 - rb; b <= b0 + rb + 1e-9; b += st) { const c = cost(a, b); if (c < best.c) best = { c, a, b }; } return best; };
+  let k = near ? scan(Math.log(near[0]), Math.log(near[2]), 0.08, 0.08, 0.08, { c: 1e9 }) : { c: 1e9 };
+  if (!near || k.c > 5) k = scan(0, -0.3, 0.36, 0.6, 0.12, k);
+  k = scan(k.a, k.b, 0.06, 0.06, 0.03, k); return { light: [Math.exp(k.a), 1, Math.exp(k.b)], c: k.c };
+}
 const permute = a => a.length < 2 ? [a] : a.flatMap((x, i) => permute([...a.slice(0, i), ...a.slice(i + 1)]).map(p => [x, ...p]));
 const PERMS6 = permute([0, 1, 2, 3, 4, 5]);
 
@@ -304,7 +313,7 @@ function face(img, w, h, q, cam) {
   const rgb = [], ok = [], labs9 = []; let n = 0;
   for (let r = -1; r < 2; r++) for (let u = -1; u < 2; u++) {
     const a = []; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const [x, y] = project(H, u + i * 0.15, r + j * 0.15), X = Math.round(x), Y = Math.round(y); if (X < 0 || Y < 0 || X >= w || Y >= h) return null; const o = (Y * w + X) * 4; a.push([img[o], img[o + 1], img[o + 2]]); }
-    const m = [0, 1, 2].map(j => a.map(p => p[j]).sort((x, y) => x - y)[a.length >> 1]), top = Math.max(...m, 30), same = a.filter(p => Math.max(Math.abs(p[0] - m[0]), Math.abs(p[1] - m[1]), Math.abs(p[2] - m[2])) < top * 0.17).length, L = lab(m), good = same >= 21 && !unclear(L, REFLAB); rgb.push(m); labs9.push(L); ok.push(good); if (good) n++; if (rgb.length - n > 1) return null; // prima i colori, che costano poco, poi la posa
+    const m = [0, 1, 2].map(j => a.map(p => p[j]).sort((x, y) => x - y)[a.length >> 1]), top = Math.max(...m, 30), same = a.filter(p => Math.max(Math.abs(p[0] - m[0]), Math.abs(p[1] - m[1]), Math.abs(p[2] - m[2])) < top * 0.17).length, L = lab(cam.lamp ? m.map((v, j) => v / cam.lamp[j]) : m), good = same >= 21 && !(cam.lamp && unclear(L, REFLAB)); rgb.push(m); labs9.push(L); ok.push(good); if (good) n++; if (rgb.length - n > 1) return null; // prima i colori, che costano poco, poi la posa
   }
   if (n < 8 || !ok[4]) return null;
   const P = pose(quad, cam.F, cam.cx, cam.cy); if (!P) return null; const e = Math.sqrt(Math.min(...P.map(p => p.e)) / 4) / per; if (!(e < 0.022)) return null; const z = P[0].t[2]; if (z < 7 || z > 48) return null;
@@ -520,7 +529,16 @@ function sides(quad, F, cx, cy, at) {
     return out;
   });
 }
+// Che cubo è: guarda le fessure fra caselle vicine della faccia. Restituisce [quanto sono scure rispetto alle caselle (0 nere, 1 invisibili), quota di fessure bianche], o null
+function seams(f, img, w, h) {
+  const H = fitH(PL.map(([u, v], i) => ({ u, v, x: f.quad[i][0], y: f.quad[i][1] })), 1e-9); if (!H) return null; const dark = []; let white = 0, vivid = 0;
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) for (const turn of [0, 1]) {
+    const a = turn ? c * 3 + r : r * 3 + c, b = turn ? a + 3 : a + 1; if (!f.ok[a] || !f.ok[b]) continue; const A = f.rgb[a], B = f.rgb[b], top = Math.min(Math.max(...A), Math.max(...B)); let low = 1e9, pale = 0;
+    for (const d of [-0.1, -0.05, 0, 0.05, 0.1]) { const [x, y] = turn ? project(H, r - 1, c - 0.5 + d) : project(H, c - 0.5 + d, r - 1), X = Math.round(x), Y = Math.round(y); if (X < 0 || Y < 0 || X >= w || Y >= h) return null; const i = (Y * w + X) * 4, p = [img[i], img[i + 1], img[i + 2]], m = Math.max(...p); low = Math.min(low, m); if (m > 0.9 * top && Math.min(...p) > 0.68 * m) pale = 1; }
+    dark.push(Math.min(1, low / top)); if (Math.min(...A) < 0.45 * Math.max(...A) && Math.min(...B) < 0.45 * Math.max(...B)) { vivid++; white += pale; } }
+  if (dark.length < 6) return null; dark.sort((x, y) => x - y); return [dark[dark.length >> 1], vivid > 3 ? white / vivid : 0];
+}
 const visibleFrom = (a, b, f) => { const l = VIEW[f][0].map(i => b[i]); return match(a, l, l.map(() => true), f).miss > 1; };
 
-root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, outline, skew, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
+root.Cubo = { LIM, FACES, FR, CELLS, REF, SOLVED, MOVES, VIEW, AXES, apply, turns, makeMove, inLayer, check, resolveRolls, assemble, classify, detect, outline, skew, seams, dist, pose, cubePose, solveCube, lab, nearest, unclear, REFLAB, guessLight, match, visibleFrom, SIDE, sides, sideAxes, add, mul, dot, cross, norm, rotAbout };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -1,6 +1,8 @@
 // Telecamera finta per le prove senza browser: cubo senza bordi neri con uno strato a qualsiasi angolo, dita, luce e rumore.
 const C = globalThis.Cubo; const { dot, add, mul, norm } = C;
 const PAL = { U: [225, 195, 168], R: [226, 4, 10], F: [75, 170, 52], D: [240, 218, 2], L: [250, 82, 1], B: [47, 108, 155] };
+// LUCE=1.15,1,0.6: luce artificiale calda (guadagni di rosso, verde, blu); DERIVA=0.1: il bilanciamento del bianco della telecamera oscilla
+const LUCE = (process.env.LUCE || '1,1,1').split(',').map(Number), DERIVA = +(process.env.DERIVA || 0); let scatti = 0;
 const BORDI = process.env.CUBO; const VERO = !process.env.FESSURE; // FESSURE=1: fessure scure fra tutte le caselle, come nelle prove fino alla v16
 // sfondo: muro chiaro, mobile, cornice rossa e porta bianca, a tinta unita come in una stanza vera. FESSURE=1: il vecchio sfondo a onde
 const muro = (X, Y) => !VERO ? [118 + 30 * Math.sin(X / 37), 104 + 24 * Math.sin(Y / 29), 90] : Y > 1000 ? [120, 72, 50] : X > 900 ? [14, 66, 80] : X > 120 && X < 330 ? (X < 140 || X > 310 || Y < 200 ? [200, 185, 165] : [175, 160, 142]) : X > 560 && X < 660 && Y > 260 && Y < 360 ? [150, 12, 14] : [150 - Y / 40, 138 - Y / 40, 120 - Y / 40];
@@ -8,6 +10,7 @@ const T3 = m => [0, 1, 2].map(i => m.map(r => r[i])), mv = (m, v) => m.map(r => 
 // P: posa {m,t} in telecamera; layer {f, ang}; hands: [{p (coord. cubo), r}] ; roi e dimensioni in pixel
 function shoot({ P, state, layer, hands = [], light = [0.3, -0.8, -0.5], esp = 0.7, noise = 5, F, cx, cy, roi, w, h, R }) {
   const px = new Uint8Array(w * h * 4), im = new Float32Array(w * h * 3), inv = T3(P.m), eye = mv(inv, mul(P.t, -1)), L = norm(mv(inv, light)), n0 = layer && C.FR[layer.f].n;
+  const fase = Math.sin(++scatti / 90) * DERIVA, tinta = [LUCE[0] * (1 + fase), LUCE[1], LUCE[2] * (1 - fase)];
   const back = v => layer ? C.rotAbout(v, n0, -layer.ang) : v, sg = v => v < 0 ? -1 : 1;
   // scatola fra lo e hi: prima intersezione
   const box = (o, d, lo, hi) => { let a = 0.01, b = 1e9, ax = -1; for (let i = 0; i < 3; i++) { if (Math.abs(d[i]) < 1e-9) { if (o[i] < lo[i] || o[i] > hi[i]) return null; continue; } let x = (lo[i] - o[i]) / d[i], y = (hi[i] - o[i]) / d[i]; if (x > y) [x, y] = [y, x]; if (x > a) { a = x; ax = i; } b = Math.min(b, y); } return a < b && ax >= 0 ? { t: a, ax } : null; };
@@ -28,7 +31,7 @@ function shoot({ P, state, layer, hands = [], light = [0.3, -0.8, -0.5], esp = 0
       c = (body || PAL[state[i]]).map(v => v * g * dark);
     }
     for (const a of hands) { const o = add(eye, a.p, -1), b = dot(o, d), q = b * b - dot(o, o) + a.r * a.r; if (q > 0) { const t = -b - Math.sqrt(q); if (t > 0 && t < best) { best = t; const s = 0.6 + 0.4 * Math.sqrt(q) / a.r; c = [200 * s, 95 * s, 70 * s]; } } }
-    for (let j = 0; j < 3; j++) im[(y * w + x) * 3 + j] = c[j] * esp + (R() + R() - 1) * noise * 2;
+    for (let j = 0; j < 3; j++) im[(y * w + x) * 3 + j] = c[j] * tinta[j] * esp + (R() + R() - 1) * noise * 2;
   }
   // sfocatura 1-2-1 e bordi, come nella scheda grafica
   const at = (a, x, y, j) => a[(Math.max(0, Math.min(h - 1, y)) * w + Math.max(0, Math.min(w - 1, x))) * 3 + j], bl = new Float32Array(im.length);

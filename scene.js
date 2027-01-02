@@ -41,10 +41,12 @@ function arrows(m, move, time, eye) {
   }
 }
 const outline = (m, s, w, c) => { for (const f of FACES) { const p = sq(mul(FR[f].n, s), FR[f].u, FR[f].v, s); for (let i = 0; i < 4; i++) m.line(p[i], p[(i + 1) % 4], FR[f].n, w, c); } };
-function cube(m, state, layer) {
+// kind: aspetto del cubo usato. 'liscio' senza bordi (fra le caselle solo un solco appena più scuro), 'nero' o 'bianco' con i bordi di quel colore
+function cube(m, state, layer, kind = 'nero') {
+  const body = kind === 'bianco' ? [0.86, 0.86, 0.86] : BLACK, flat = kind === 'liscio';
   CELLS.forEach((c, i) => {
     const T = layer && C.inLayer(c, layer.f) ? p => rotAbout(p, FR[layer.f].n, layer.ang) : p => p;
-    m.quad(sq(c.p, c.u, c.v, 0.5).map(T), BLACK).quad(sq(add(c.p, c.n, 0.02), c.u, c.v, 0.42).map(T), INK[state[i]] || [0.3, 0.3, 0.3]);
+    const ink = INK[state[i]] || [0.3, 0.3, 0.3]; m.quad(sq(c.p, c.u, c.v, 0.5).map(T), flat ? mul(ink, 0.72) : body).quad(sq(add(c.p, c.n, flat ? 0.004 : 0.02), c.u, c.v, flat ? 0.478 : 0.42).map(T), ink);
   });
   if (layer) { const { n, u, v } = FR[layer.f], c = mul(n, 0.5); m.quad(sq(c, u, v, 1.5), BLACK).quad(sq(c, u, v, 1.5).map(p => rotAbout(p, n, layer.ang)), BLACK); }
 }
