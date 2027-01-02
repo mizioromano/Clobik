@@ -45,7 +45,7 @@ async function run(n, hard, flaws, still, hands) {
   let stuckAt = 0, puzzled = 0, asked = 0, shownBy = 0, nextView = 0, nextMove = 0;
   while (clock - start < 240000) {
     clock += 33; await 0; await 0; await 0;
-    if (g.mode === 'scan' && nextView > clock + 5000) nextView = clock;
+    if (g.mode !== 'guide' && nextView > clock + 5000) nextView = clock;
     if (clock > nextView) { turnView(); nextView = clock + (still && g.mode === 'guide' ? 1e9 : 700 + R() * 700); }
     // «Fammi vedere la faccia…»: la persona la mostra dopo circa un secondo
     if (still && g.mode === 'guide' && g.canSee === false) { if (!(asked ||= clock)) ; else if (clock - asked > 1000) { do turnView(); while (C.dot(C.FR[g.move?.[0] || 'U'].n, V[2]) < 0.45); asked = clock; shownBy++; } } else asked = 0;

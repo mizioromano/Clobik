@@ -15,7 +15,7 @@ let events = [], dirty = true; const emit = e => events.push(e), beep = (...f) =
 const jobs = new Map(); let nj = 0;
 const solve = state => state === C.SOLVED ? Promise.resolve([]) : new Promise((ok, no) => { jobs.set(++nj, [ok, no]); emit({ solve: { id: nj, state } }); });
 self.solved = json => { const d = JSON.parse(json), j = jobs.get(d.id); if (!j) return; jobs.delete(d.id); d.error ? j[1](new Error(d.error)) : j[0](d.moves.trim().split(/\s+/).filter(Boolean)); };
-const guide = new self.Guide(solve, ev => { dirty = true; log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => { wholeAt = clock; beep(660, 880); }, done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
+const guide = new self.Guide(solve, ev => { dirty = true; if (ev === 'ready' || ev === 'retry') log(`luce della stanza: rosso ${guide.light[0].toFixed(2)} blu ${guide.light[2].toFixed(2)}, colori ${[...C.FACES].map(f => f + (guide.means ? guide.means[f].map(Math.round).join(',') : '')).join(' ')}`); log(`${ev} ${guide?.mode} ${guide?.idx}/${guide?.plan.length} ${guide?.move || ''} ${guide?.note || ''}`); ({ face: () => beep(880), auto: () => beep(988), next: () => beep(660), ready: () => { wholeAt = clock; beep(660, 880); }, done: () => beep(660, 880, 1175), fix: () => beep(330, 262), retry: () => beep(262) })[ev]?.(); });
 
 // ---- riconoscimento ----
 const stats = { ms: 0, loop: 0, hz: 0, cam: 0, age: 0 }, tally = { t: 0, cam: 0, det: 0 };
@@ -23,13 +23,13 @@ let W = 1280, H = 960, F = 868, camHead = null, shotHead = null, shotAt = 0, fra
 const work = [null, null, null, null], SCAN = 300, FOLLOW = 260;
 // lavoratore libero: che zona dell'ultimo fotogramma vuole leggere, e con quale domanda
 self.ask = slot => {
-  if (!['scan', 'guide', 'done'].includes(guide.mode) || !shotHead) return null; const now = clock;
+  if (!['scan', 'guide', 'check', 'done'].includes(guide.mode) || !shotHead) return null; const now = clock;
   const blind = now - wholeAt, wide = blind > 600 && jobId % 2 === 0; // nessuna faccia intera da un po': una lettura su due cerca in tutta l'immagine, perché la striscia può essersi agganciata allo sfondo
   let r = !wide && roi && now - roiT < 350 ? roi : [{ x: W * 0.16, y: H * 0.14, w: W * 0.68, h: H * 0.82, max: 400, min: 6 }, { x: W * 0.28, y: H * 0.25, w: W * 0.44, h: H * 0.6, max: 340, min: 6 }, { x: 0, y: 0, w: W, h: H, max: 480, min: 5 }][++search % 3];
   const x = Math.max(0, r.x), y = Math.max(0, r.y); r = { ...r, x, y, w: Math.min(W, r.x + r.w) - x, h: Math.min(H, r.y + r.h) - y }; if (r.w < 40 || r.h < 40) { roi = null; return null; }
   const s = Math.min(1, r.max / Math.max(r.w, r.h)), w = Math.round(r.w * s), h = Math.round(r.h * s), Q = M.mul(shotHead, camHead);
   const j = work[slot] = { id: ++jobId, at: frameAt, shot: shotAt, roi: r, w, h, Q, ...(wide ? {} : question(Q)) };
-  return JSON.stringify({ w, h, roi: r, id: j.id, W, H, f: F / W, q: j.q });
+  return JSON.stringify({ w, h, roi: r, id: j.id, W, H, f: F / W, q: j.q, lamp: guide.lamped });
 };
 self.dropped = slot => { work[slot] = null; };
 self.result = (slot, json, ms) => {
@@ -89,7 +89,7 @@ let track = {};
 const tracker = new self.Striscia.Tracker(); let live = null, camAt = null;
 const steer = (T, P) => { const o = M.pt(T, [0, 0, 0]), c = [0, 1, 2].map(j => add(M.pt(T, [P.m[0][j], P.m[1][j], P.m[2][j]]), o, -1)); return { m: [0, 1, 2].map(i => c.map(v => v[i])), t: mul(M.pt(T, mul(P.t, CUBIE)), 1 / CUBIE) }; };
 function question(Q) {
-  if (!['guide', 'done'].includes(guide.mode) || !guide.means) { tracker.reset(); live = null; return {}; }
+  if (!['guide', 'check', 'done'].includes(guide.mode) || !guide.means) { tracker.reset(); live = null; return {}; }
   const T = camAt && M.mul(M.inv(Q), camAt), q = tracker.ask(guide.state, guide.move, T ? P => steer(T, P) : undefined); q.means = guide.means; if (stats.ms > 45 && jobId % 2) delete q.probe; return { q };
 }
 function strip(r, j, now) {
@@ -119,7 +119,7 @@ function framing(faces, now) {
 // ---- cubo virtuale: fermo. Lo strato gira una volta sola, quando la mossa è stata fatta davvero. ----
 const TURN = 300; let shown3 = '', spins = [], spin = null;
 function shownCube(now) {
-  if (!['guide', 'done'].includes(guide.mode) || !guide.state) { shown3 = ''; spins = []; spin = null; return null; }
+  if (!['guide', 'check', 'done'].includes(guide.mode) || !guide.state) { shown3 = ''; spins = []; spin = null; return null; }
   if (!shown3) shown3 = guide.state;
   let end = shown3; if (spin) end = C.apply(end, spin.m); for (const m of spins) end = C.apply(end, m);
   if (end !== guide.state) {
@@ -163,6 +163,7 @@ function words() {
     return [n ? `${n} facce lette su 6` : 'Guarda il cubo', guide.covered ? 'Sposta le dita: una casella è coperta.' : guide.note || (n ? 'Giralo e mostrami le altre, in qualsiasi ordine.' : 'Tienilo davanti a te, a circa 35 cm.')];
   }
   if (guide.mode === 'solving') return ['Calcolo la soluzione…', ''];
+  if (guide.mode === 'check') return ['Mosse finite', guide.note || 'Fammi vedere due facce vicine, intere: controllo che sia in ordine.'];
   if (guide.mode === 'done') return ['Cubo risolto!', guide.plan.length ? `Fatto in ${guide.plan.length} mosse.` : 'Era già in ordine: mescolalo e tocca Nuovo cubo.'];
   if (guide.doubt && guide.help) return ['Non ritrovo il filo', 'Mostrami altre due o tre facce con calma. Se non basta, tocca Rileggi.'];
   if (guide.doubt) return ['Un attimo, mi riallineo', 'Non girare gli strati: fammi vedere bene il cubo da un altro lato.'];
@@ -172,10 +173,10 @@ function words() {
 }
 let lastKey = '';
 function paint() {
-  const leaving = clock - leaveAt < 3000, [a, b] = words(), blocked = !!inp[250], inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, blocked, leaving, clock - againAt < 3000].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
-  const items = blocked ? [['permesso', 'Consenti']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], ['nuovo', clock - againAt < 3000 ? 'Sicuro?' : 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : scan ? [['nuovo', 'Ricomincia']] : [], bw = done || scan || blocked ? 260 : 222, bx = PX - 40 - items.length * bw - (items.length - 1) * 14;
+  const leaving = clock - leaveAt < 3000, [a, b] = words(), blocked = !!inp[250], inGuide = guide.mode === 'guide', scan = guide.mode === 'scan', done = guide.mode === 'done', check = guide.mode === 'check', key = [a, b, hover, guide.mode, guide.shots.length, guide.idx, frameNow.text, over, blocked, leaving, clock - againAt < 3000].join('|'); if (key === lastKey && !dirty) return; lastKey = key; dirty = false;
+  const items = blocked ? [['permesso', 'Consenti']] : done ? [['nuovo', 'Nuovo cubo']] : inGuide ? [['sopra', over ? 'Accanto' : 'Sovrapponi'], ['nuovo', clock - againAt < 3000 ? 'Sicuro?' : 'Rileggi'], ['back', 'Indietro'], ['next', 'Fatto']] : check ? [['nuovo', 'Rileggi'], ['back', 'Indietro']] : scan ? [['nuovo', 'Ricomincia']] : [], bw = done || scan || blocked ? 260 : 222, bx = PX - 40 - items.length * bw - (items.length - 1) * 14;
   buttons = items.map(([id, label], i) => ({ id, label, x: bx + i * (bw + 14), y: 256, w: bw, h: 96, main: id === 'next' || id === 'permesso' || done })); buttons.push({ id: 'foto', label: 'Foto', x: PX - 320, y: 30, w: 132, h: 66, main: false }, { id: 'esci', label: leaving ? 'Sicuro?' : 'Esci', x: PX - 172, y: 30, w: 132, h: 66, main: leaving });
-  emit({ panel: { a, b, signal: scan || inGuide ? frameNow : null, stats: `${stats.cam} img/s · ${Math.round(stats.loop)} ms`, hover, buttons, cells: scan ? Array.from({ length: 6 }, (_, i) => Array.from({ length: 9 }, (_, j) => { const s = guide.shots[i]; return s ? s.rgb[j] ? s.rgb[j].map(Math.round) : [0, 0, 0] : [0, 41, 107]; })) : null } });
+  emit({ panel: { a, b, signal: scan || inGuide || check ? frameNow : null, stats: `${stats.cam} img/s · ${Math.round(stats.loop)} ms`, hover, buttons, cells: scan ? Array.from({ length: 6 }, (_, i) => Array.from({ length: 9 }, (_, j) => { const s = guide.shots[i]; return s ? s.rgb[j] ? s.rgb[j].map(Math.round) : [0, 0, 0] : [0, 41, 107]; })) : null } });
 }
 function press(id, how) {
   log(`pulsante ${id} (${how})`);

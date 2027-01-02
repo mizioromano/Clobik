@@ -3,35 +3,48 @@
 'use strict';
 const C = root.Cubo;
 const rot9 = a => [6, 3, 0, 7, 4, 1, 8, 5, 2].map(i => a[i]);
-const labs = rgb => rgb.map(C.lab);
 // distanza media fra due facce, solo sulle caselle leggibili in entrambe (un dito può coprirne qualcuna)
 const gap = (a, b, ok) => { let s = 0, n = 0; for (let i = 0; i < 9; i++) if (a[i] && ok[i]) { s += C.dist(a[i], b[i]); n++; } return n < 5 ? 99 : s / n; };
+// quasi tutte le caselle un po' diverse: è un'altra faccia, non la stessa con un'altra luce (rosso e arancione distano solo 16)
+const other = (a, b, ok) => { let n = 0, m = 0; for (let i = 0; i < 9; i++) if (a[i] && ok[i]) { m++; if (C.dist(a[i], b[i]) > 12) n++; } return n > m * 0.6 || !!(a[4] && ok[4] && C.dist(a[4], b[4]) > 10 && C.nearest(a[4], C.REFLAB) !== C.nearest(b[4], C.REFLAB)); }; // il centro decide: sul cubo quasi risolto due facce opposte possono differire solo nella colonna di mezzo
 
 class Guide {
   constructor(solve, onChange) { this.solve = solve; this.onChange = onChange; this.reset(); }
-  reset() { this.mode = 'scan'; this.shots = []; this.cand = []; this.pairs = []; this.state = ''; this.plan = []; this.idx = 0; this.means = null; this.note = ''; this.hold = null; this.canSee = undefined; this.unsure = false; this.odds = this.unsureAt = 0; this.wipe(); this.tries = 0; this.help = false; this.settle(); this.mute = 0; this.run = (this.run || 0) + 1; }
+  reset() { this.mode = 'scan'; this.shots = []; this.cand = []; this.pairs = []; this.light = [1, 1, 1]; this.pool = []; this.lit = false; this.state = ''; this.plan = []; this.idx = 0; this.means = null; this.note = ''; this.hold = null; this.canSee = undefined; this.unsure = false; this.odds = this.unsureAt = 0; this.wipe(); this.tries = 0; this.help = false; this.settle(); this.mute = 0; this.run = (this.run || 0) + 1; }
   get move() { return this.mode === 'guide' ? this.plan[this.idx] : null; }
 
   // faces: [{rgb, ok, n, quad, pts}] -> stesse facce con f, k quando identificate
   see(faces, now) {
     if (this.mode === 'scan') { this.scan(faces, now); return []; }
-    if (this.mode === 'guide' || this.mode === 'done') return this.follow(faces, now);
+    if (this.mode === 'guide' || this.mode === 'check' || this.mode === 'done') return this.follow(faces, now);
     return [];
+  }
+  get lamped() { return this.lit ? this.light : undefined; } // luce della stanza, appena si conosce: serve anche a chi cerca le facce
+  // colore come sarebbe di giorno
+  day(p) { return C.lab(p.map((v, i) => v / this.light[i])); }
+  // stima la luce della stanza dai colori letti negli ultimi secondi; se cambia, rivede anche le facce già lette
+  lamp(faces, now) {
+    for (const d of faces) if (d.n >= 7 && !(now - this.poolAt < 100)) { this.poolAt = now; d.rgb.forEach((p, i) => { if (d.ok[i] && Math.max(...p) > 24) this.pool.push(p); }); } while (this.pool.length > 270) this.pool.shift();
+    if (this.pool.length < 27 || now - this.lampAt < (this.lit ? 700 : 250)) return; this.lampAt = now;
+    const few = this.pool.filter((_, i) => i % Math.ceil(this.pool.length / 54) === 0), r = C.guessLight(few, this.lit && this.light), old = this.light; if (r.c > 9) return;
+    this.lit = true; if (Math.max(Math.abs(Math.log(r.light[0] / old[0])), Math.abs(Math.log(r.light[2] / old[2]))) < 0.05) return;
+    this.light = r.light; for (const c of [...this.shots, ...this.cand]) c.L = c.rgb.map(p => p && this.day(p)); this.dirtyShots = true;
   }
   // mediana delle letture di ogni casella: un dito o un riflesso passeggero non cambia il colore
   fill(c, h) {
     h.x.forEach((p, i) => { if (h.ok[i]) { c.num[i]++; c.all[i].push(p); if (c.all[i].length > 25) c.all[i].shift(); } });
     const mid = c.all.map(a => a.length ? [0, 1, 2].map(j => a.map(p => p[j]).sort((x, y) => x - y)[a.length >> 1]) : null);
-    c.rgb = mid.map((p, i) => c.num[i] >= 4 ? p : null); c.L = mid.map(p => p && C.lab(p));
-    if (c.seen !== undefined) { c.L = c.rgb.map(p => p && C.lab(p)); if (h.ok.some((v, i) => v && c.num[i] === 4)) this.dirtyShots = true; }
+    c.rgb = mid.map((p, i) => c.num[i] >= 4 ? p : null); c.L = mid.map(p => p && this.day(p));
+    if (c.seen !== undefined) { c.L = c.rgb.map(p => p && this.day(p)); if (h.ok.some((v, i) => v && c.num[i] === 4)) this.dirtyShots = true; }
   }
   scan(faces, now) {
+    this.lamp(faces, now);
     this.cand = this.cand.filter(c => now - c.t < 7000);
     for (const d of faces) {
       if (d.n < 7) continue;
-      let L = labs(d.rgb), x = d.rgb, ok = d.ok.map((v, i) => (v || i === 4) && !C.unclear(L[i], C.REFLAB)); if (!ok[4] || ok.filter(Boolean).length < 6) continue; const turned = [];
+      let L = d.rgb.map(p => this.day(p)), x = d.rgb, ok = d.ok.map((v, i) => (v || i === 4) && !C.unclear(L[i], C.REFLAB)); if (!ok[4] || ok.filter(Boolean).length < 6) continue; const turned = [];
       for (let k = 0; k < 4; k++) { turned.push({ L, x, ok, k }); L = rot9(L); x = rot9(x); ok = rot9(ok); }
-      const best = (list, max) => { let r = null; list.forEach((s, i) => turned.forEach(t => { const g = gap(s.L, t.L, t.ok); if (g < max) { max = g; r = { s, i, ...t }; } })); return r; };
+      const best = (list, max) => { let r = null; list.forEach((s, i) => turned.forEach(t => { const g = gap(s.L, t.L, t.ok); if (g < max && !other(s.L, t.L, t.ok)) { max = g; r = { s, i, ...t }; } })); return r; };
       const old = best(this.shots, 12);
       if (old) { d.known = true; d.clear = turned.every(t => t.k === old.k || gap(old.s.L, t.L, t.ok) > gap(old.s.L, old.L, old.ok) + 5); d.shot = old.i; d.turn = old.k; old.s.seen++; if (old.s.L.includes(null) || old.s.num.some(n => n < 12)) this.fill(old.s, old); continue; }
       const c4 = turned[0].L[4];
@@ -43,7 +56,7 @@ class Guide {
       // completa, oppure con una sola casella sempre coperta da un dito: quella si deduce
       if (c.num.filter(n => n >= 4).length === 9 || (Math.max(...c.num) >= 9 && c.num.filter(n => n >= 5).length >= 7 && c.num[4] >= 5)) {
         if (rival >= 0) { const m = Math.max(...c.num); if (m < 9 || m <= this.shots[rival].seen * 0.6) { if (m > 60) this.cand = this.cand.filter(q => q !== c); continue; } this.drop(rival); for (const q of faces) q.shot = undefined; }
-        this.cand = this.cand.filter(q => q !== c); c.seen = rival >= 0 ? Math.max(...c.num) : 0; c.L = c.rgb.map(p => p && C.lab(p)); this.dirtyShots = true; this.shots.push(c); d.known = true; d.shot = this.shots.length - 1; d.turn = h.k; this.onChange('face'); if (this.shots.length === 6) break;
+        this.cand = this.cand.filter(q => q !== c); c.seen = rival >= 0 ? Math.max(...c.num) : 0; c.L = c.rgb.map(p => p && this.day(p)); this.dirtyShots = true; this.shots.push(c); d.known = true; d.shot = this.shots.length - 1; d.turn = h.k; if (this.shots.length > 6) { this.spare(); for (const q of faces) q.shot = undefined; } this.onChange('face'); if (this.shots.length === 6) break;
       }
     }
     // una faccia quasi completa con una casella sempre coperta: chiede di spostare le dita
@@ -60,11 +73,21 @@ class Guide {
     if (this.shots.length < 6) this.fullAt = now; else if (now - (this.fullAt ||= now) > 40000) { this.reset(); this.note = 'Ricominciamo la lettura: mostrami le facce una alla volta.'; return this.onChange('retry'); }
     if (this.shots.length === 6 && (this.dirtyShots || (this.unsure && now - this.tried > 2000)) && this.shots.reduce((n, s) => n + s.rgb.filter(p => !p).length, 0) <= 3 && now - (this.tried || 0) > 300) { this.dirtyShots = false; this.tried = now; this.finish(); }
   }
+  // sette facce: due sono la stessa, letta una volta con un riflesso. Fra le due con i centri più simili resta quella vista più volte
+  spare() {
+    let m = 1e9, w = 0; this.shots.forEach((a, i) => this.shots.forEach((b, j) => { if (i >= j) return; const d = a.L[4] && b.L[4] ? C.dist(a.L[4], b.L[4]) : 99; if (d < m) { m = d; w = a.seen < b.seen ? i : j; } })); this.drop(w);
+  }
   drop(w) { // toglie una faccia letta e rinumera le vicinanze
     this.shots.splice(w, 1); this.pairs = this.pairs.filter(p => p[0] !== w && p[2] !== w).map(([a, d, b]) => [a - (a > w), d, b - (b > w)]); this.fullAt = 0;
   }
+  // colori medi dei sei colori così come li vede la telecamera adesso, con questa luce
+  real(r) {
+    const sum = {}; for (const f of C.FACES) sum[f] = [0, 0, 0, 0];
+    this.shots.forEach(s => s.rgb.forEach(p => { if (!p) return; const d = this.day(p), f = C.nearest(d, r.means); if (C.dist(d, r.means[f]) > 20) return; const l = C.lab(p); for (let j = 0; j < 3; j++) sum[f][j] += l[j]; sum[f][3]++; }));
+    return Object.fromEntries([...C.FACES].map(f => [f, sum[f][3] ? sum[f].slice(0, 3).map(v => v / sum[f][3]) : r.means[f]]));
+  }
   async finish() {
-    const r = C.classify(this.shots.map(s => s.rgb), this.pairs), run = this.run;
+    const r = C.classify(this.shots.map(s => s.rgb.map(p => p && p.map((v, i) => v / this.light[i]))), this.pairs), run = this.run;
     if (r.odd.length && r.odd.length < 9 && (this.odds = (this.odds || 0) + 1) < 8) { // rilegge solo le caselle sospette
       for (const [i, j] of r.odd) { const q = this.shots[i]; q.all[j] = []; q.num[j] = 0; q.rgb[j] = null; q.L[j] = null; }
       this.note = 'Quasi fatto: ricontrollo qualche casella. Sposta le dita e gira il cubo.'; return this.onChange('cover');
@@ -78,7 +101,7 @@ class Guide {
       if (this.fails > 6) { this.reset(); this.fails = 0; }
       this.note = 'Una faccia non torna: mostramele ancora.'; return this.onChange('retry');
     }
-    this.mode = 'solving'; this.means = r.means; this.state = r.solved.state; this.onChange('solving');
+    this.mode = 'solving'; this.means = this.real(r); this.state = r.solved.state; this.onChange('solving');
     try { const plan = await this.solve(this.state); if (run !== this.run) return; this.plan = plan; }
     catch { if (run !== this.run) return; this.reset(); this.note = 'Calcolo non riuscito. Riprovo con una nuova lettura.'; return this.onChange('retry'); }
     this.note = ''; this.idx = 0; this.mode = this.plan.length ? 'guide' : 'done'; this.settle(); this.onChange('ready');
@@ -90,12 +113,12 @@ class Guide {
     if (a.alts.length !== 1 || a.cost > 4) return; const w = a.alts[0];
     [w, ...w.rest].forEach((q, j) => { if (q.tie) return; const s = o.seen[j], v = C.VIEW[q.f][q.k]; for (let i = 0; i < 9; i++) if (s.ok[i]) { const c = this.tally[v[i]]; if (c.n > 40) for (const k in c) c[k] /= 2; c.n++; for (const f of C.FACES) c[f] = (c[f] || 0) + s.T[i][f]; } });
   }
-  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.memo = []; this.mute = performance.now() + 150; }
+  settle() { this.sure = 0; this.agreeAt = 0; this.guess = null; this.agree = this.rolled = this.good = this.badAt = this.count = 0; this.bad = []; this.doubt = false; this.lock = 0; this.lastTry = 0; this.memo = []; this.whole = {}; this.mute = performance.now() + 150; }
   next(auto) {
     if (this.mode !== 'guide') return;
     this.turn(this.plan[this.idx]); this.state = C.apply(this.state, this.plan[this.idx++]); this.note = '';
-    if (this.idx >= this.plan.length) this.mode = 'done';
-    this.settle(); this.onChange(this.mode === 'done' ? 'done' : auto ? 'auto' : 'next');
+    if (this.idx >= this.plan.length) this.mode = 'check';
+    this.settle(); this.onChange(auto ? 'auto' : 'next');
   }
   back() {
     if (this.mode === 'scan') { this.shots.pop(); this.cand = []; this.pairs = this.pairs.filter(p => p[0] < this.shots.length && p[2] < this.shots.length); return this.onChange('back'); }
@@ -178,22 +201,22 @@ class Guide {
   resync(x) {
     x.path.forEach(m => this.turn(m));
     const p = this.plan.slice(this.idx, this.idx + x.path.length);
-    if (x.path.join() === p.join()) { this.state = x.state; this.idx += x.path.length; this.note = ''; if (this.idx >= this.plan.length) this.mode = 'done'; this.settle(); return this.onChange(this.mode === 'done' ? 'done' : 'auto'); }
+    if (x.path.join() === p.join()) { this.state = x.state; this.idx += x.path.length; this.note = ''; this.mode = this.idx >= this.plan.length ? 'check' : 'guide'; this.settle(); return this.onChange('auto'); }
     this.state = x.state; const back = x.path.map(m => C.makeMove(m[0], -C.turns(m))).reverse(), rest = this.plan.slice(this.idx), out = [], head = back.length;
     for (const m of [...back, ...rest]) { const l = out.at(-1); if (l && l[0] === m[0]) { out.pop(); const z = C.makeMove(m[0], C.turns(l) + C.turns(m)); if (z) out.push(z); } else out.push(m); }
-    this.plan = [...this.plan.slice(0, this.idx), ...out]; this.mode = out.length ? 'guide' : 'done';
+    this.plan = [...this.plan.slice(0, this.idx), ...out]; this.mode = out.length ? 'guide' : 'check';
     // mezzo giro fatto in due volte: il primo quarto è giusto, quindi stesso suono di una mossa riuscita e non quello di errore
     const half = x.path.length === 1 && p[0]?.[0] === x.path[0][0] && C.turns(p[0]) === 2 && C.turns(x.path[0]) !== 2;
-    this.note = half ? 'Bene, ancora un giro uguale.' : x.path.length === 1 && p[0]?.[0] === x.path[0][0] ? 'Continua: manca ancora un pezzo del giro.' : head > 1 ? 'Mi sono riallineato: riparti da qui.' : 'Era un’altra mossa: annullala così.';
-    this.settle(); this.onChange(!out.length ? 'done' : half ? 'auto' : 'fix');
+    this.note = !out.length ? '' : half ? 'Bene, ancora un giro uguale.' : x.path.length === 1 && p[0]?.[0] === x.path[0][0] ? 'Continua: manca ancora un pezzo del giro.' : head > 1 ? 'Mi sono riallineato: riparti da qui.' : 'Era un’altra mossa: annullala così.';
+    this.settle(); this.onChange(!out.length || half ? 'auto' : 'fix');
   }
   // esito dell'inseguimento della striscia (track.js): quando è sicuro comanda lui, il confronto delle facce resta come riserva
   track(o, now) {
-    if (this.mode !== 'guide' && this.mode !== 'done') return; // anche a cubo finito: se l'ultima mossa non era stata fatta davvero, torna indietro
+    if (this.mode !== 'guide' && this.mode !== 'check' && this.mode !== 'done') return; // anche a cubo finito: se l'ultima mossa non era stata fatta davvero, torna indietro
     if (o.path) return this.resync({ path: o.path, state: o.path.reduce((s, m) => C.apply(s, m), this.state) }); // filo ritrovato: mosse sfuggite
     if (o.done) return o.done === this.move ? this.next(true) : this.resync({ path: [o.done], state: C.apply(this.state, o.done) });
     // se l'immagine non torna da un po', lo stato creduto è sbagliato: lascia decidere al confronto delle facce, che sa risalire a più mosse
-    if (o.ok && o.sure !== false) { this.lock = now + 250; this.agree = this.rolled = 0; this.bad = []; this.badAt = 0; this.guess = null; this.still = !!o.still; if (this.doubt) { this.doubt = false; this.onChange('cover'); } }
+    if (o.ok && o.sure !== false && this.mode !== 'check') { this.lock = now + 250; this.agree = this.rolled = 0; this.bad = []; this.badAt = 0; this.guess = null; this.still = !!o.still; if (this.doubt) { this.doubt = false; this.onChange('cover'); } }
   }
   // caselle che continuano a non tornare: la lettura iniziale era sbagliata
   check(a, o) {
@@ -212,16 +235,29 @@ class Guide {
       const s = [...this.state]; this.tally.forEach((c, i) => { if (i % 9 === 4 || c.n < 4 || c[s[i]] / c.n < 0.5) return; const b = [...C.FACES].sort((p, q) => c[p] - c[q])[0]; if (c[b] / c.n < 0.2) s[i] = b; });
       const fixed = s.join(''); if (fixed !== this.state && !C.check(fixed) && mean(fixed) < now * 0.4) { this.memo = []; this.tries = 0; this.wipe(); this.replan(fixed); return true; }
     }
+    // mosse finite ma cubo in disordine: qui non c'è una partita da salvare, si rilegge e si riparte da com'è davvero
+    if (this.mode === 'check') { this.reset(); this.note = 'Il cubo non è ancora in ordine: fammi rivedere le facce.'; this.onChange('retry'); return true; }
     this.err = this.err.map(e => e * 0.75); this.errGrip = null; this.lock = 0; this.doubt = true; if (++this.tries > 2) this.help = true; this.onChange('cover'); return false;
   }
   // stessa partita, stato corretto: ricalcola le mosse che mancano
   async replan(state) {
     const run = this.run; this.state = state; this.mode = 'solving'; this.onChange('solving');
-    try { const plan = await this.solve(state); if (run !== this.run) return; this.plan = plan; this.idx = 0; this.note = 'Ho corretto un colore letto male: riparti da qui.'; this.mode = plan.length ? 'guide' : 'done'; this.settle(); this.onChange(plan.length ? 'ready' : 'done'); }
+    try { const plan = await this.solve(state); if (run !== this.run) return; this.plan = plan; this.idx = 0; this.note = 'Ho corretto un colore letto male: riparti da qui.'; this.mode = plan.length ? 'guide' : 'check'; this.settle(); this.onChange(plan.length ? 'ready' : 'auto'); }
     catch { if (run === this.run) { this.reset(); this.onChange('retry'); } }
+  }
+  // «Risolto» si dice solo dopo aver visto davvero tutte di un colore due facce vicine: con uno strato fuori posto non può succedere. Contare le mosse non basta.
+  proven(o) {
+    for (const s of o.seen) {
+      const n = s.ok.filter(Boolean).length; if (n < 7 || !s.ok[4]) continue;
+      const cost = f => s.T.reduce((t, c, i) => t + (s.ok[i] ? c[f] : 0), 0), f = [...C.FACES].sort((a, b) => cost(a) - cost(b))[0];
+      if (s.T.filter((c, i) => s.ok[i] && c[f] > 0.6).length > 1) for (const k in this.whole) this.whole[k] = Math.max(0, this.whole[k] - 2); // un disordine vero cancella le prove
+      else if (cost(f) < 1) this.whole[f] = Math.min(12, (this.whole[f] || 0) + 1);
+    }
+    const k = Object.keys(this.whole).filter(f => this.whole[f] >= 5); return k.some(a => k.some(b => Math.abs(C.dot(C.FR[a].n, C.FR[b].n)) < 0.5));
   }
   follow(faces, now) {
     const o = this.observe(faces); if (!o) return [];
+    if (this.mode === 'check' && now >= this.mute && this.proven(o)) { this.mode = 'done'; this.note = ''; this.settle(); this.onChange('done'); }
     const fresh = o.cells >= 8 && !(now - this.memoAt < 120); if (fresh) { this.memoAt = now; this.memo.push({ ...o, t: now }); } while (this.memo.length > 70 || now - this.memo[0]?.t > 12000) this.memo.shift();
     const a = this.score(this.state, o, true), after = this.move && C.apply(this.state, this.move), b = after ? this.score(after, o, true) : { cost: 99, alts: [] }; if (fresh && a.cost <= b.cost) this.tell(o, a);
     const pick = a.cost <= b.cost ? a : b, limit = 1.5 + 0.4 * (o.seen.length - 1), out = [];
@@ -268,7 +304,7 @@ class Guide {
       if (x?.path) { const key = x.path.join(), plan = this.plan.slice(this.idx, this.idx + x.path.length).join() === key; if (this.guess?.key !== key) this.guess = { key, t: now, n: 1 }; else if (++this.guess.n >= 3 && now - this.guess.t >= (plan ? 600 : 1000)) { this.resync(x); return out; } } else this.guess = null;
       this.doubt = age > 600;
     }
-    if (age > 12000 && this.count > 80) { this.badAt = now; this.count = 0; if (this.rescue()) return []; }
+    if (age > (this.mode === 'check' ? 8000 : 12000) && this.count > (this.mode === 'check' ? 40 : 80)) { this.badAt = now; this.count = 0; if (this.rescue()) return []; }
     return out;
   }
 }

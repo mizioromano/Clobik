@@ -44,6 +44,7 @@ const work = [null, null]; const tab = {}; let camT = 0, T0 = 1000, calc = 0, ca
       work[free] = { end: t + WORK + 8, out }; } }
     if (VIA && !away && st.mode === 'guide' && st.idx === 3) away = t; const s = JSON.parse(main.stato()), pd = s.panel ? Math.hypot(...C.add(s.panel, [inp[14], inp[15], inp[16]], -1)) : 0.7; if (t > T0 + 2000) { far[0] = Math.max(far[0], pd); far[1] = Math.min(far[1], pd); }
     if (s.mode === 'scan' && t - vt > 1400) { vi++; vt = t; }
+    if (process.env.LETTURA && (s.mode === 'guide' || t - T0 > LIM - 500)) { console.log(JSON.stringify({ lettura: +((t - T0) / 1000).toFixed(1), giusta: s.mode === 'guide' && s.state === real, facce: s.shots })); process.exit(0); } // solo la lettura delle facce
     if (s.mode === 'guide') {
       if (st.mode !== 'guide') console.log(`cubo: ${s.kind}`), console.log(`facce lette e soluzione in ${((t - T0) / 1000).toFixed(1)} s, ${s.len} mosse, stato giusto: ${s.state === real}`);
       if (s.idx !== idx) { if (doneAt) { late.push(t - doneAt); if (s.state !== real) lost++; } idx = s.idx; if (turn) { /* la persona sta ancora girando */ } else if (real === s.state) { turn = { m: s.move, t: t + 500, d: 300 + R() * 300, pause: s.move[1] === '2' && (HALF || R() < 0.5) ? R() * 900 : undefined }; } doneAt = 0; looks = t; }

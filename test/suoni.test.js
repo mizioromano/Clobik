@@ -4,6 +4,6 @@ const go = (plan, done) => { const ev = [], g = new globalThis.Guide(async () =>
 assert.deepEqual(go(['F2', 'R'], ['F', 'F']), ['auto,auto', false, 'R']);
 assert.deepEqual(go(['F2', 'R'], ["F'", "F'"]), ['auto,auto', false, 'R']);
 assert.deepEqual(go(['F2', 'R'], ['F2']), ['auto', false, 'R']);
-assert.deepEqual(go(['F2'], ['F', 'F']), ['auto,done', true, null]);
+assert.deepEqual(go(['F2'], ['F', 'F']), ['auto,auto', true, null]);
 assert.equal(go(['F', 'R'], ["F'"])[0], 'fix'); assert.equal(go(['F2', 'R'], ['U'])[0], 'fix');
 console.log('suoni ok');

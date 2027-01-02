@@ -9,6 +9,8 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -76,9 +78,24 @@ final class Cam {
     Diario.log("frequenze " + Arrays.toString(all) + ", scelta " + best);
     CaptureRequest.Builder q = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW); q.addTarget(surface); if (best != null) q.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best);
     dev.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, List.of(new OutputConfiguration(surface)), h::post, new CameraCaptureSession.StateCallback() {
-      @Override public void onConfigured(CameraCaptureSession s) { if (g != gen) return; ses = s; try { s.setRepeatingRequest(q.build(), null, h); Diario.log("telecamera avviata"); } catch (Exception e) { Diario.log("richiesta immagini", e); close(); retry(); } }
+      @Override public void onConfigured(CameraCaptureSession s) { if (g != gen) return; ses = s; try { s.setRepeatingRequest(q.build(), white(c, q, g), h); Diario.log("telecamera avviata"); } catch (Exception e) { Diario.log("richiesta immagini", e); close(); retry(); } }
       @Override public void onConfigureFailed(CameraCaptureSession s) { if (g != gen) return; Diario.log("telecamera non configurata"); close(); retry(); }
     }));
+  }
+
+  // Il bianco automatico cambia i colori mentre si gira il cubo: appena si è assestato resta fermo. Se il visore non lo permette non succede nulla, e lo dice il diario.
+  private CameraCaptureSession.CaptureCallback white(CameraCharacteristics c, CaptureRequest.Builder q, int g) {
+    boolean can = Boolean.TRUE.equals(get(c, CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)); long t0 = System.nanoTime();
+    return new CameraCaptureSession.CaptureCallback() {
+      boolean done;
+      @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult x) {
+        double age = (System.nanoTime() - t0) / 1e9; if (done || g != gen || age < 2) return; Integer w = x.get(CaptureResult.CONTROL_AWB_STATE);
+        if (age < 6 && (w == null || w != CaptureResult.CONTROL_AWB_STATE_CONVERGED)) return; done = true;
+        Diario.log("bianco: stato " + w + " guadagni " + x.get(CaptureResult.COLOR_CORRECTION_GAINS) + " esposizione " + x.get(CaptureResult.SENSOR_EXPOSURE_TIME) + " iso " + x.get(CaptureResult.SENSOR_SENSITIVITY) + " blocco " + can);
+        if (!can || w == null || w != CaptureResult.CONTROL_AWB_STATE_CONVERGED) return;
+        try { q.set(CaptureRequest.CONTROL_AWB_LOCK, true); s.setRepeatingRequest(q.build(), null, h); } catch (Exception e) { Diario.log("bianco fermo", e); }
+      }
+    };
   }
 
   // ---- calibrazione ----
